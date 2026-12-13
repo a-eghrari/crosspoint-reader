@@ -389,6 +389,8 @@ Side buttons, and Taps and gestures where supported by the device. See the
 
 #### 3.6.5 OPDS Servers (Multiple Libraries)
 
+You can download EPUB, XTC and XTCH books. For an image book, choose a version sized for your screen. CrossPoint checks the downloaded file header to choose the extension, even when the server URL has no filename. Reading position sync is available for EPUB only.
+
 CrossPoint supports saving multiple OPDS servers and switching between them when browsing catalogs. Browse them from **OPDS Browser** on the Home screen (plugin system off and a server saved), otherwise from **File Transfer -> OPDS Browser**.
 
 1. Open **Settings -> Connectivity -> OPDS Servers**.

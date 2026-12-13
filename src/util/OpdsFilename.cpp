@@ -8,11 +8,13 @@
 
 namespace {
 
-constexpr char EPUB_EXT[] = ".epub";
-constexpr size_t EPUB_EXT_LEN = sizeof(EPUB_EXT) - 1;
-
-bool hasEpubExt(const char* b, const char* e) {
-  return static_cast<size_t>(e - b) >= EPUB_EXT_LEN && strncasecmp(e - EPUB_EXT_LEN, EPUB_EXT, EPUB_EXT_LEN) == 0;
+bool stripBookExtension(std::string& name) {
+  const auto pos = name.rfind('.');
+  if (pos == std::string::npos) return false;
+  const char* ext = name.c_str() + pos;
+  if (strcasecmp(ext, ".epub") && strcasecmp(ext, ".xtc") && strcasecmp(ext, ".xtch")) return false;
+  name.resize(pos);
+  return true;
 }
 
 int hexValue(const char c) {
@@ -27,9 +29,8 @@ bool isBlank(const char c) { return c == ' ' || c == '\t'; }
 enum class Decode : uint8_t { None, Quoted, Percent };
 
 // Decodes [b, e) and keeps only its last path part; "" when nothing but
-// spaces and dots remains, or when `requireEpub` and the decoded name is not
-// an EPUB, so the caller can fall back.
-std::string finishName(const char* b, const char* e, const Decode decode, const bool requireEpub = false) {
+// spaces and dots remains. Only use URL names with a known book suffix.
+std::string finishName(const char* b, const char* e, Decode decode, const char* extension, bool fromUrl = false) {
   std::string name;
   for (const char* p = b; p < e; ++p) {
     char c = *p;
@@ -50,39 +51,45 @@ std::string finishName(const char* b, const char* e, const Decode decode, const 
       name += c;
     }
   }
-  if (hasEpubExt(name.data(), name.data() + name.size())) {
-    name.resize(name.size() - EPUB_EXT_LEN);
-  } else if (requireEpub) {
-    return "";
-  }
+  if (!stripBookExtension(name) && fromUrl) return "";
   if (strspn(name.c_str(), " .") == name.size()) return "";
-  return StringUtils::sanitizeFilename(name) + EPUB_EXT;
+  return StringUtils::sanitizeFilename(name) + extension;
 }
 
 }  // namespace
 
-std::string opdsBookFilename(const std::string& author, const std::string& title, OpdsFilenameFormat format) {
+const char* opdsBookExtension(const uint8_t* magic, size_t count) {
+  if (count != 4) return nullptr;
+  if (memcmp(magic, "PK\003\004", 4) == 0) return ".epub";
+  if (memcmp(magic, "XTC\0", 4) == 0) return ".xtc";
+  if (memcmp(magic, "XTCH", 4) == 0) return ".xtch";
+  return nullptr;
+}
+
+std::string opdsBookFilename(const std::string& author, const std::string& title, OpdsFilenameFormat format,
+                             const char* extension) {
   std::string base;
   switch (format) {
     case OpdsFilenameFormat::TitleAuthor:
-      base = author.empty() ? title : title + " - " + author;
+      base = title;
+      stripBookExtension(base);
+      if (!author.empty()) base.append(" - ").append(author);
       break;
     case OpdsFilenameFormat::TitleOnly:
       base = title;
+      stripBookExtension(base);
       break;
     case OpdsFilenameFormat::AuthorTitle:
     case OpdsFilenameFormat::ServerFilename:  // fallback until the response names the file
     default:
       base = author.empty() ? title : author + " - " + title;
+      stripBookExtension(base);
       break;
   }
-  // sanitizeFilename caps at 100 bytes and never returns empty (falls back to
-  // "book"); ".epub" is appended after so the extension is never truncated —
-  // identical treatment to the previous inline construction.
-  return StringUtils::sanitizeFilename(base) + EPUB_EXT;
+  return StringUtils::sanitizeFilename(base) + extension;
 }
 
-std::string opdsServerFilename(const std::string& contentDisposition, const std::string& url) {
+std::string opdsServerFilename(const std::string& contentDisposition, const std::string& url, const char* extension) {
   // Content-Disposition parameters: filename* (RFC 5987) wins over filename.
   const char* extB = nullptr;
   const char* extE = nullptr;
@@ -127,11 +134,11 @@ std::string opdsServerFilename(const std::string& contentDisposition, const std:
     }
   }
   std::string name;
-  if (extB) name = finishName(extB, extE, Decode::Percent);
-  if (name.empty() && plainB) name = finishName(plainB, plainE, plainQuoted ? Decode::Quoted : Decode::None);
+  if (extB) name = finishName(extB, extE, Decode::Percent, extension);
+  if (name.empty() && plainB) name = finishName(plainB, plainE, plainQuoted ? Decode::Quoted : Decode::None, extension);
   if (!name.empty()) return name;
 
-  // Else the URL's last path segment, when it names an EPUB.
+  // Else the URL's last path segment, when it names a book.
   const char* u = url.c_str();
   const char* uEnd = u + strcspn(u, "?#");
   const char* scheme = strstr(u, "://");
@@ -139,5 +146,5 @@ std::string opdsServerFilename(const std::string& contentDisposition, const std:
   if (!path || path >= uEnd) return "";
   const char* seg = uEnd;
   while (seg > u && seg[-1] != '/') --seg;
-  return finishName(seg, uEnd, Decode::Percent, true);
+  return finishName(seg, uEnd, Decode::Percent, extension, true);
 }

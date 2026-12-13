@@ -122,6 +122,30 @@ TEST(OpdsServerFilename, LongNameKeepsExtension) {
   EXPECT_EQ(name, std::string(100, 'a') + ".epub");
 }
 
+TEST(OpdsFilename, RecognizesOnlyCompleteBookSignatures) {
+  const uint8_t xtc[] = {'X', 'T', 'C', 0};
+  const uint8_t xtch[] = {'X', 'T', 'C', 'H'};
+  const uint8_t epub[] = {'P', 'K', 3, 4};
+  const uint8_t html[] = {'<', 'h', 't', 'm'};
+  EXPECT_STREQ(opdsBookExtension(xtc, 4), ".xtc");
+  EXPECT_STREQ(opdsBookExtension(xtch, 4), ".xtch");
+  EXPECT_STREQ(opdsBookExtension(epub, 4), ".epub");
+  EXPECT_EQ(opdsBookExtension(xtc, 3), nullptr);
+  EXPECT_EQ(opdsBookExtension(html, 4), nullptr);
+}
+
+TEST(OpdsFilename, UsesDetectedSuffixForEveryBookName) {
+  EXPECT_EQ(opdsBookFilename("A", "T.xtch", OpdsFilenameFormat::AuthorTitle, ".xtch"), "A - T.xtch");
+  EXPECT_EQ(opdsBookFilename("A.epub", "T.XTC", OpdsFilenameFormat::TitleAuthor, ".xtc"), "T - A.epub.xtc");
+  EXPECT_EQ(opdsBookFilename("A", "T", OpdsFilenameFormat::ServerFilename, ".xtc"), "A - T.xtc");
+  EXPECT_EQ(opdsBookFilename("", std::string(200, 'a'), OpdsFilenameFormat::TitleOnly, ".xtch"),
+            std::string(100, 'a') + ".xtch");
+  EXPECT_EQ(opdsServerFilename("", "https://host/A%20B.XTCH?t=1#x", ".xtch"), "A B.xtch");
+  EXPECT_EQ(opdsServerFilename("attachment; filename*=UTF-8''..%2FX.xtc", "", ".xtc"), "X.xtc");
+  EXPECT_EQ(opdsServerFilename("attachment; filename=foo.epub", "", ".xtch"), "foo.xtch");
+  EXPECT_EQ(opdsServerFilename("", "https://host/42?q=x.xtc", ".xtc"), "");
+}
+
 TEST(PluginFilename, PreservesWebDavExtension) {
   const std::string name = "Shadow Divers (Robert Kurson) (z-library.sk, 1lib.sk, z-lib.sk).epub";
   EXPECT_EQ(StringUtils::sanitizeFilenamePreservingExtension(name), name);

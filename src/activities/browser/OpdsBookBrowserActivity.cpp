@@ -42,9 +42,9 @@
 namespace fui = freeink::ui;
 
 namespace {
-// Staging path for the "Server Filename" format (one download runs at a time).
+// The response bytes determine the final suffix, even for opaque acquisition URLs.
 constexpr char OPDS_STAGING_DIR[] = "/.crosspoint/tmp";
-constexpr char OPDS_STAGING_FILE[] = "/.crosspoint/tmp/opds-download.epub";
+constexpr char OPDS_STAGING_FILE[] = "/.crosspoint/tmp/opds-download.tmp";
 
 constexpr unsigned long GO_HOME_MS = 1000;
 // ACTION_PAGE values: which pagination link a tab follows.
@@ -526,7 +526,7 @@ void OpdsBookBrowserActivity::navigateBack() {
 void OpdsBookBrowserActivity::onBackButton() { navigateBack(); }
 
 // SD destination from the configured download folder + filename format.
-std::string OpdsBookBrowserActivity::downloadDestination(const OpdsEntry& book) const {
+std::string OpdsBookBrowserActivity::downloadDestination(const OpdsEntry& book, const char* extension) const {
   // opdsDownloadFolder is already a null-terminated char[64]; use it directly —
   // no std::string copy. exists()/mkdir() take const char*.
   const char* folder = SETTINGS.opdsDownloadFolder;  // "" => SD root
@@ -544,31 +544,24 @@ std::string OpdsBookBrowserActivity::downloadDestination(const OpdsEntry& book) 
   filename.reserve(96);
   if (haveFolder) filename += folder;
   filename += '/';
-  filename += opdsBookFilename(book.author, book.title, static_cast<OpdsFilenameFormat>(SETTINGS.opdsFilenameFormat));
+  filename += opdsBookFilename(book.author, book.title, static_cast<OpdsFilenameFormat>(SETTINGS.opdsFilenameFormat),
+                               extension);
   return filename;
 }
 
-// A purchase link (or any misbehaving endpoint) can answer 200 with an HTML
-// page; a real EPUB is a ZIP container. Check the magic before accepting the
-// file, then register it with the caches. False = rejected (fail() called).
-bool OpdsBookBrowserActivity::verifyAndRegisterEpub(const std::string& filename) {
-  uint8_t magic[4] = {0};
-  {
-    HalFile check;
-    if (Storage.openFileForRead("OPDS", filename.c_str(), check)) {
-      check.read(magic, sizeof(magic));
-    }
-    if (check.isOpen()) check.close();  // close before any remove() on the same path
+// Reject HTML checkout pages and short reads before replacing an existing book.
+const char* OpdsBookBrowserActivity::verifyBook(const std::string& path, bool epubOnly) {
+  uint8_t magic[4];
+  HalFile check;
+  if (Storage.openFileForRead("OPDS", path.c_str(), check)) {
+    const size_t count = check.read(magic, sizeof(magic));
+    check.close();
+    const char* extension = opdsBookExtension(magic, count);
+    if (extension && (!epubOnly || strcmp(extension, ".epub") == 0)) return extension;
   }
-  if (!(magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4)) {
-    LOG_ERR("OPDS", "Downloaded file is not an EPUB (magic %02x%02x%02x%02x)", magic[0], magic[1], magic[2], magic[3]);
-    Storage.remove(filename.c_str());
-    fail(StrId::STR_OPDS_NOT_A_BOOK);
-    return false;
-  }
-  clearBookCache(filename);
-  library::markLibraryIndexDirty();
-  return true;
+  Storage.remove(path.c_str());
+  fail(StrId::STR_OPDS_NOT_A_BOOK);
+  return nullptr;
 }
 
 void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
@@ -585,7 +578,7 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
   // Indirect acquisition (OPDS 2.0 5.3): the link points at a publication
   // document, not the EPUB. The client fetches it and resolves the real
   // download link. Library loans behind this are usually LCP-encrypted, which
-  // the reader can't open; the post-download EPUB check reports that cleanly.
+  // the reader can't open; the post-download book check reports that cleanly.
   if (book.indirect) {
     std::string resolved;
     bool resolvedEpub = false;
@@ -595,18 +588,14 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
     }
     downloadUrl = resolved;
   }
-  std::string filename = downloadDestination(book);
-  // The server's file name is known only once the response arrives, so stage
-  // the book in a hidden folder and move it into place afterwards.
-  const bool serverFilename =
-      static_cast<OpdsFilenameFormat>(SETTINGS.opdsFilenameFormat) == OpdsFilenameFormat::ServerFilename &&
-      Storage.ensureDirectoryExists(OPDS_STAGING_DIR);
-  const std::string downloadPath = serverFilename ? std::string(OPDS_STAGING_FILE) : filename;
+  if (!Storage.ensureDirectoryExists(OPDS_STAGING_DIR)) {
+    finishDownload(HttpDownloader::FILE_ERROR);
+    return;
+  }
+  const std::string downloadPath = OPDS_STAGING_FILE;
   LOG_DBG("OPDS", "Downloading: %s -> %s", downloadUrl.c_str(), downloadPath.c_str());
 
-  // The selected book data is now copied into the download URL, filename, and
-  // status line. Reclaim the catalog while TLS owns its record buffers; reload
-  // the current feed when the transfer finishes.
+  // The details page owns the selected book independently of the catalog rows.
   {
     RenderLock lock;
     releaseEntries();
@@ -644,16 +633,24 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
     if (!authenticated) break;
   }
 
-  if (result == HttpDownloader::OK && serverFilename) {
-    const std::string name = opdsServerFilename(HttpDownloader::lastContentDisposition(), downloadUrl);
-    if (!name.empty()) filename.replace(filename.rfind('/') + 1, std::string::npos, name);
-    if (!Storage.replaceFile(downloadPath.c_str(), filename.c_str())) {
-      LOG_ERR("OPDS", "Failed to move download to %s", filename.c_str());
-      Storage.remove(downloadPath.c_str());
-      result = HttpDownloader::FILE_ERROR;
-    }
+  if (result != HttpDownloader::OK) {
+    finishDownload(result);
+    return;
   }
-  if (result == HttpDownloader::OK && !verifyAndRegisterEpub(filename)) return;
+  const char* extension = verifyBook(downloadPath, false);
+  if (!extension) return;
+  std::string filename = downloadDestination(book, extension);
+  if (static_cast<OpdsFilenameFormat>(SETTINGS.opdsFilenameFormat) == OpdsFilenameFormat::ServerFilename) {
+    const std::string name = opdsServerFilename(HttpDownloader::lastContentDisposition(), downloadUrl, extension);
+    if (!name.empty()) filename.replace(filename.rfind('/') + 1, std::string::npos, name);
+  }
+  if (!Storage.replaceFile(downloadPath.c_str(), filename.c_str())) {
+    Storage.remove(downloadPath.c_str());
+    finishDownload(HttpDownloader::FILE_ERROR);
+    return;
+  }
+  clearBookCache(filename);
+  library::markLibraryIndexDirty();
   finishDownload(result);
 }
 
@@ -706,7 +703,7 @@ void OpdsBookBrowserActivity::downloadLcpBook(const OpdsEntry& book) {
   // /unlock endpoint answers 422 for profiles it cannot serve), so this
   // firmware works unchanged when the service gains the production profile.
 
-  const std::string filename = downloadDestination(book);
+  const std::string filename = downloadDestination(book, ".epub");
   LOG_DBG("OPDS", "LCP fulfill: %s -> %s", licenseUrl.c_str(), filename.c_str());
 
   // Reclaim the catalog while TLS owns its record buffers, as for a plain
@@ -721,7 +718,9 @@ void OpdsBookBrowserActivity::downloadLcpBook(const OpdsEntry& book) {
     finishDownload(result);
     return;
   }
-  if (!verifyAndRegisterEpub(filename)) return;
+  if (!verifyBook(filename, true)) return;
+  clearBookCache(filename);
+  library::markLibraryIndexDirty();
 
   pendingLcpLicense = std::move(license);
   pendingLcpLicenseText = std::move(licenseText);
@@ -943,7 +942,8 @@ void OpdsBookBrowserActivity::openPublicationDetail(const OpdsEntry& entry) {
   // Resolve the acquisition to an absolute URL against the document it came
   // from; downloadBook() resolves against the feed, so an absolute URL is used
   // verbatim.
-  if (!publication.acquisitionHref.empty()) {
+  // A feed license must keep its own URL for LCP fulfillment.
+  if (!detailBook.lcpLicense && !publication.acquisitionHref.empty()) {
     detailBook.href = UrlUtils::buildUrl(docUrl, publication.acquisitionHref);
     detailBook.indirect = publication.indirect;
     detailBook.purchase = publication.purchase;
