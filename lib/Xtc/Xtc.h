@@ -82,6 +82,12 @@ class Xtc {
    */
   size_t loadPage(uint32_t pageIndex, uint8_t* buffer, size_t bufferSize) const;
 
+  xtc::XtcError renderPageLayer(uint32_t pageIndex, xtc::PageLayer layer, xtc::PageScratch& scratch,
+                                xtc::PixelWriter draw, void* context) const {
+    if (!loaded || !parser) return xtc::XtcError::FILE_NOT_FOUND;
+    return parser->renderPageLayer(pageIndex, layer, scratch, draw, context);
+  }
+
   // Progress calculation
   uint8_t calculateProgress(uint32_t currentPage) const;
 

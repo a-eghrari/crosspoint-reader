@@ -12,14 +12,31 @@
 // clang-format on
 
 #include <algorithm>
+#include <charconv>
 #include <cstring>
 #include <string>
+#include <string_view>
 
 #include "FirmwareBoardTag.h"
 #include "FirmwareFlasher.h"
 
 namespace {
-constexpr char latestReleaseUrl[] = "https://api.github.com/repos/crosspoint-reader/crosspoint-reader/releases/latest";
+constexpr char latestReleaseUrl[] = "https://api.github.com/repos/a-eghrari/crosspoint-reader/releases/latest";
+
+// In X.Y.Z-ink.N only N determines update order. Zero means an invalid tag.
+unsigned inkRevision(std::string_view version) {
+  unsigned number = 0;
+  for (const std::string_view separator : {".", ".", "-ink.", ""}) {
+    const auto parsed = std::from_chars(version.data(), version.data() + version.size(), number);
+    if (parsed.ec != std::errc{}) return 0;
+    const auto digits = parsed.ptr - version.data();
+    if (digits > 1 && version.front() == '0') return 0;
+    version.remove_prefix(digits);
+    if (!version.starts_with(separator)) return 0;
+    version.remove_prefix(separator.size());
+  }
+  return version.empty() ? number : 0;
+}
 }  // namespace
 
 OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
@@ -28,7 +45,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   // Stream the ~32KB release JSON straight into the parser as it arrives.
   // Buffering the whole body in a std::string would add a growing allocation
   // on top of the TLS session's heap during the fetch; with -fno-exceptions an
-  // OOM there aborts. fetchUrl handles the verified-https GET, redirects, and
+  // OOM there aborts. fetchUrl handles the HTTPS GET, redirects, and
   // User-Agent (see HttpDownloader).
   // Heap-allocated: the parser embeds a 2 KB JSON token buffer.
   auto releaseParserPtr = makeUniqueNoThrow<ReleaseJsonParser>();
@@ -47,22 +64,29 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
              board_tag::boardName());
   }
   char assetName[48] = {};
-  bool assetNameSet = false;
+  const char* releaseVersion = nullptr;
   const bool ok = HttpDownloader::fetchUrl(latestReleaseUrl, [&](const uint8_t* data, size_t len) {
     size_t offset = 0;
-    while (!assetNameSet && offset < len) {
+    while (!releaseVersion && offset < len) {
       releaseParser.feed(reinterpret_cast<const char*>(data + offset), 1);
       offset++;
       if (releaseParser.foundTag()) {
-        snprintf(assetName, sizeof(assetName), "crosspoint-%s%s.bin", releaseParser.getTagName(), assetSuffix);
-        releaseParser.setFirmwareAssetName(assetName);
-        assetNameSet = true;
+        releaseVersion = releaseParser.getTagName();
+        const int length = snprintf(assetName, sizeof(assetName), "crosspoint-%s%s.bin", releaseVersion, assetSuffix);
+        if (length > 0 && static_cast<size_t>(length) < sizeof(assetName)) {
+          releaseParser.setFirmwareAssetName(assetName);
+        }
       }
     }
     if (offset < len) releaseParser.feed(reinterpret_cast<const char*>(data + offset), len - offset);
     return true;
   });
   if (!ok) {
+    // GitHub returns 404 until the fork has a public stable release.
+    if (HttpDownloader::lastStatus() == 404) {
+      LOG_INF("OTA", "No public release found at %s", latestReleaseUrl);
+      return NO_UPDATE;
+    }
     LOG_ERR("OTA", "Release check fetch failed");
     return HTTP_ERROR;
   }
@@ -70,7 +94,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   LOG_DBG("OTA", "Parser results: tag=%s firmware=%s", releaseParser.foundTag() ? "yes" : "no",
           releaseParser.foundFirmware() ? "yes" : "no");
 
-  if (!releaseParser.foundTag()) {
+  if (!releaseVersion) {
     LOG_ERR("OTA", "No tag_name in release JSON");
     return JSON_PARSE_ERROR;
   }
@@ -80,7 +104,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
     return NO_UPDATE;
   }
 
-  latestVersion = releaseParser.getTagName();
+  latestVersion = releaseVersion;
   otaUrl = releaseParser.getFirmwareUrl();
   otaSize = releaseParser.getFirmwareSize();
   totalSize = otaSize;
@@ -92,46 +116,9 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
 }
 
 bool OtaUpdater::isUpdateNewer() const {
-  if (!updateAvailable || latestVersion.empty() || latestVersion == CROSSPOINT_VERSION) {
-    return false;
-  }
-
-  int currentMajor, currentMinor, currentPatch;
-  int latestMajor, latestMinor, latestPatch;
-
-  const auto currentVersion = CROSSPOINT_VERSION;
-
-  // semantic version check (only match on 3 segments)
-  sscanf(latestVersion.c_str(), "%d.%d.%d", &latestMajor, &latestMinor, &latestPatch);
-  sscanf(currentVersion, "%d.%d.%d", &currentMajor, &currentMinor, &currentPatch);
-
-  /*
-   * Compare major versions.
-   * If they differ, return true if latest major version greater than current major version
-   * otherwise return false.
-   */
-  if (latestMajor != currentMajor) return latestMajor > currentMajor;
-
-  /*
-   * Compare minor versions.
-   * If they differ, return true if latest minor version greater than current minor version
-   * otherwise return false.
-   */
-  if (latestMinor != currentMinor) return latestMinor > currentMinor;
-
-  /*
-   * Check patch versions.
-   */
-  if (latestPatch != currentPatch) return latestPatch > currentPatch;
-
-  // If we reach here, it means all segments are equal.
-  // One final check, if we're on an RC build (contains "-rc"), we should consider the latest version as newer even if
-  // the segments are equal, since RC builds are pre-release versions.
-  if (strstr(currentVersion, "-rc") != nullptr) {
-    return true;
-  }
-
-  return false;
+  if (!updateAvailable) return false;
+  const unsigned current = inkRevision(CROSSPOINT_VERSION);
+  return current != 0 && inkRevision(latestVersion) > current;
 }
 
 const std::string& OtaUpdater::getLatestVersion() const { return latestVersion; }

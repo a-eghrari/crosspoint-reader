@@ -2,7 +2,6 @@
 
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
-#include <HalMemory.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Memory.h>
@@ -14,9 +13,9 @@
 #include "ReaderActivity.h"
 #include "ReaderUtils.h"
 #include "XtcReaderChapterSelectionActivity.h"
+#include "activities/RenderLock.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
-#include "network/BackgroundTransfer.h"
 
 bool XtcReaderActivity::loadBook() {
   auto loadedXtc = makeUniqueNoThrow<Xtc>(bookPath, "/.crosspoint");
@@ -31,12 +30,6 @@ bool XtcReaderActivity::loadBook() {
   xtc = std::move(loadedXtc);
   xtc->setupCacheDir();
   loadProgress();
-  if (backgroundtransfer::enabled()) {
-    const size_t w = xtc->getPageWidth();
-    const size_t h = xtc->getPageHeight();
-    const size_t bytes = xtc->getBitDepth() == 2 ? w * ((h + 7) / 8) * 2 : ((w + 7) / 8) * h;
-    if (HalMemory::getInternalHeap().largestBlockBytes < bytes) backgroundtransfer::stop();
-  }
   return true;
 }
 
@@ -45,7 +38,10 @@ void XtcReaderActivity::openChapterSelection() {
     startActivityForResult(std::make_unique<XtcReaderChapterSelectionActivity>(renderer, mappedInput, xtc, currentPage),
                            [this](const ActivityResult& result) {
                              if (!result.isCancelled) {
-                               currentPage = std::get<PageResult>(result.data).page;
+                               {
+                                 RenderLock lock(*this);
+                                 currentPage = std::get<PageResult>(result.data).page;
+                               }
                                requestUpdate();
                              }
                            });
@@ -60,6 +56,7 @@ bool XtcReaderActivity::handleFormatInput() {
   // Enter chapter selection activity on Confirm release or touch menu gesture
   const bool touchMenu = ReaderUtils::isTouchMenuGesture(renderer, mappedInput);
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || touchMenu) {
+    RenderLock lock(*this);
     if (touchMenu && xtc->hasChapters() && !xtc->getChapters().empty()) haptic_feedback::touchAction();
     openChapterSelection();
     return true;
@@ -150,69 +147,25 @@ void XtcReaderActivity::renderStatusBarOverlay(GfxRenderer& renderer, const Stat
 
 void XtcReaderActivity::renderPage() {
   const ReaderUtils::ReaderRefreshScope readerRefresh;
-  const uint16_t pageWidth = xtc->getPageWidth();
-  const uint16_t pageHeight = xtc->getPageHeight();
-  const uint8_t bitDepth = xtc->getBitDepth();
-
-  size_t pageBufferSize;
-  if (bitDepth == 2) {
-    pageBufferSize = static_cast<size_t>(pageWidth) * ((static_cast<size_t>(pageHeight) + 7) / 8) * 2;
-  } else {
-    pageBufferSize = ((pageWidth + 7) / 8) * pageHeight;
-  }
-
-  uint8_t* pageBuffer = static_cast<uint8_t*>(malloc(pageBufferSize));
-  if (!pageBuffer) {
-    if (backgroundtransfer::enabled()) {
-      backgroundtransfer::retryWithoutWifi();
-      return;
-    }
-    LOG_ERR("XTR", "Failed to allocate page buffer (%lu bytes)", pageBufferSize);
+  const auto paint = [&](xtc::PageLayer layer) {
+    renderer.clearScreen(layer == xtc::PageLayer::Base ? 0xFF : 0x00);
+    const auto status = xtc->renderPageLayer(
+        currentPage, layer, scratch,
+        [](void* context, uint16_t x, uint16_t y, bool black) {
+          static_cast<GfxRenderer*>(context)->drawPixel(x, y, black);
+        },
+        &renderer);
+    if (status == xtc::XtcError::OK) return true;
+    LOG_ERR("XTR", "Page %lu: %s", currentPage, xtc::errorToString(status));
     renderer.clearScreen();
-    renderer.drawCenteredText(UI_12_FONT_ID, 300, tr(STR_MEMORY_ERROR), true, EpdFontFamily::BOLD);
-    renderer.displayBuffer();
-    return;
-  }
-
-  size_t bytesRead = xtc->loadPage(currentPage, pageBuffer, pageBufferSize);
-  if (bytesRead == 0) {
-    LOG_ERR("XTR", "Failed to load page %lu: bufferSize=%lu bitDepth=%u error=%s", currentPage, pageBufferSize,
-            bitDepth, xtc::errorToString(xtc->getLastError()));
-    free(pageBuffer);
-    renderer.clearScreen();
+    if (layer != xtc::PageLayer::Base) renderer.cleanupGrayscaleWithFrameBuffer();
     renderer.drawCenteredText(UI_12_FONT_ID, 300, tr(STR_PAGE_LOAD_ERROR), true, EpdFontFamily::BOLD);
-    renderer.displayBuffer();
-    return;
-  }
+    renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+    return false;
+  };
 
-  renderer.clearScreen();
-
-  const uint16_t maxSrcY = pageHeight;
-
-  if (bitDepth == 2) {
-    const size_t planeSize = static_cast<size_t>(pageWidth) * ((static_cast<size_t>(pageHeight) + 7) / 8);
-    const uint8_t* plane1 = pageBuffer;
-    const uint8_t* plane2 = pageBuffer + planeSize;
-    const size_t colBytes = (pageHeight + 7) / 8;
-
-    auto getPixelValue = [&](uint16_t x, uint16_t y) -> uint8_t {
-      const size_t colIndex = pageWidth - 1 - x;
-      const size_t byteInCol = y / 8;
-      const size_t bitInByte = 7 - (y % 8);
-      const size_t byteOffset = colIndex * colBytes + byteInCol;
-      const uint8_t bit1 = (plane1[byteOffset] >> bitInByte) & 1;
-      const uint8_t bit2 = (plane2[byteOffset] >> bitInByte) & 1;
-      return (bit1 << 1) | bit2;
-    };
-
-    for (uint16_t y = 0; y < pageHeight; y++) {
-      for (uint16_t x = 0; x < pageWidth; x++) {
-        if (getPixelValue(x, y) >= 1) {
-          renderer.drawPixel(x, y, true);
-        }
-      }
-    }
-
+  if (!paint(xtc::PageLayer::Base)) return;
+  if (xtc->getBitDepth() == 2) {
     if (pagesUntilFullRefresh <= 1) {
       // Periodic ghost cleanup: scrub via the normal path, then run the
       // settle flavor of the grayscale base pass (DTM planes are equal after
@@ -231,80 +184,31 @@ void XtcReaderActivity::renderPage() {
       pagesUntilFullRefresh--;
     }
 
-    renderer.clearScreen(0x00);
-    for (uint16_t y = 0; y < pageHeight; y++) {
-      for (uint16_t x = 0; x < pageWidth; x++) {
-        if (getPixelValue(x, y) == 1) {
-          renderer.drawPixel(x, y, false);
-        }
-      }
-    }
+    if (!paint(xtc::PageLayer::GrayLsb)) return;
     renderer.copyGrayscaleLsbBuffers();
-
-    renderer.clearScreen(0x00);
-    for (uint16_t y = 0; y < pageHeight; y++) {
-      for (uint16_t x = 0; x < pageWidth; x++) {
-        const uint8_t pv = getPixelValue(x, y);
-        if (pv == 1 || pv == 2) {
-          renderer.drawPixel(x, y, false);
-        }
-      }
-    }
+    if (!paint(xtc::PageLayer::GrayMsb)) return;
     renderer.copyGrayscaleMsbBuffers();
-
     renderer.displayGrayBuffer();
 
-    renderer.clearScreen();
-    for (uint16_t y = 0; y < pageHeight; y++) {
-      for (uint16_t x = 0; x < pageWidth; x++) {
-        if (getPixelValue(x, y) >= 1) {
-          renderer.drawPixel(x, y, true);
-        }
-      }
+    if (!paint(xtc::PageLayer::Base)) {
+      renderer.cleanupGrayscaleWithFrameBuffer();
+      return;
     }
-
     renderer.cleanupGrayscaleWithFrameBuffer();
-
-    free(pageBuffer);
-
-    LOG_DBG("XTR", "Rendered page %lu/%lu (2-bit grayscale)", currentPage + 1, xtc->getPageCount());
-    markPageRendered();
-    saveProgress();
-    return;
   } else {
-    const size_t srcRowBytes = (pageWidth + 7) / 8;
-
-    for (uint16_t srcY = 0; srcY < maxSrcY; srcY++) {
-      const size_t srcRowStart = srcY * srcRowBytes;
-
-      for (uint16_t srcX = 0; srcX < pageWidth; srcX++) {
-        const size_t srcByte = srcRowStart + srcX / 8;
-        const size_t srcBit = 7 - (srcX % 8);
-        const bool isBlack = !((pageBuffer[srcByte] >> srcBit) & 1);
-
-        if (isBlack) {
-          renderer.drawPixel(srcX, srcY, true);
-        }
-      }
+    if (SETTINGS.statusBarSpec().xtcMode == CrossPointSettings::XTC_STATUS_BAR_MODE::XTC_STATUS_BAR_TOP) {
+      renderStatusBarOverlay(renderer, StatusBarOverlayPosition::Top);
+    } else {
+      renderStatusBarOverlay(renderer, StatusBarOverlayPosition::Bottom);
     }
+    ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
   }
-
-  free(pageBuffer);
-
-  if (SETTINGS.statusBarSpec().xtcMode == CrossPointSettings::XTC_STATUS_BAR_MODE::XTC_STATUS_BAR_TOP) {
-    renderStatusBarOverlay(renderer, StatusBarOverlayPosition::Top);
-  } else {
-    renderStatusBarOverlay(renderer, StatusBarOverlayPosition::Bottom);
-  }
-
-  ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
-
-  LOG_DBG("XTR", "Rendered page %lu/%lu (%u-bit)", currentPage + 1, xtc->getPageCount(), bitDepth);
   markPageRendered();
   saveProgress();
 }
 
 bool XtcReaderActivity::pageTurn(bool isForward) {
+  RenderLock lock(*this);
   if (!xtc) return false;
   if (isForward) {
     if (currentPage < xtc->getPageCount()) {
@@ -321,6 +225,7 @@ bool XtcReaderActivity::pageTurn(bool isForward) {
 }
 
 bool XtcReaderActivity::skipPages(int amount) {
+  RenderLock lock(*this);
   if (!xtc) return false;
   int newPage = static_cast<int>(currentPage) + amount;
   if (newPage < 0) newPage = 0;
@@ -335,6 +240,7 @@ bool XtcReaderActivity::skipPages(int amount) {
 bool XtcReaderActivity::isAtEndOfBook() const { return xtc && currentPage >= xtc->getPageCount(); }
 
 void XtcReaderActivity::onReturnFromEndOfBook() {
+  RenderLock lock(*this);
   if (xtc && xtc->getPageCount() > 0) {
     currentPage = xtc->getPageCount() - 1;
   } else {

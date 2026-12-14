@@ -45,6 +45,58 @@ PageTableEntry* firstEntry(std::vector<uint8_t>& bytes) {
   return reinterpret_cast<PageTableEntry*>(bytes.data() + sizeof(XtcHeader));
 }
 
+TEST(XtcParser, RenderLayersAcrossChunks) {
+  static_assert(sizeof(PageScratch) == 2048);
+  constexpr uint16_t width = 480;
+  constexpr uint16_t height = 800;
+  constexpr size_t plane = width * height / 8;
+  for (bool gray : {false, true}) {
+    auto book = buildBook(gray ? XTCH_MAGIC : XTC_MAGIC, gray ? XTH_MAGIC : XTG_MAGIC);
+    auto* entry = firstEntry(book);
+    const auto offset = entry->dataOffset;
+    auto* header = reinterpret_cast<XtgPageHeader*>(book.data() + offset);
+    header->width = entry->width = width;
+    header->height = entry->height = height;
+    header->dataSize = plane * (gray ? 2 : 1);
+    entry->dataSize = sizeof(XtgPageHeader) + header->dataSize;
+    book.resize(offset + entry->dataSize);
+    const size_t start = offset + sizeof(XtgPageHeader);
+    for (size_t i = start; i < book.size(); ++i) book[i] = static_cast<uint8_t>((i * 37) ^ (i >> 9));
+    Storage.setFile(kPath, book);
+    XtcParser parser;
+    ASSERT_EQ(parser.open(kPath), XtcError::OK);
+    PageScratch scratch;
+    const auto draw = [](void* ctx, uint16_t x, uint16_t y, bool black) {
+      ASSERT_LT(x, 480);
+      ASSERT_LT(y, 800);
+      static_cast<uint8_t*>(ctx)[y * 480 + x] = black;
+    };
+    for (auto layer : {PageLayer::Base, PageLayer::GrayLsb, PageLayer::GrayMsb}) {
+      if (!gray && layer != PageLayer::Base) continue;
+      std::vector<uint8_t> pixels(width * height, layer != PageLayer::Base);
+      ASSERT_EQ(parser.renderPageLayer(0, layer, scratch, draw, pixels.data()), XtcError::OK);
+      for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < width; ++x) {
+          const size_t bit = gray ? (width - 1 - x) * height + y : y * width + x;
+          const size_t index = start + bit / 8;
+          const uint8_t mask = 0x80 >> (bit % 8);
+          const int value = gray ? 2 * !!(book[index] & mask) + !!(book[index + plane] & mask) : !(book[index] & mask);
+          bool black = value != 0;
+          if (layer == PageLayer::GrayLsb) black = value != 1;
+          if (layer == PageLayer::GrayMsb) black = value == 0 || value == 3;
+          ASSERT_EQ(pixels[y * width + x], black);
+        }
+      }
+    }
+    book.pop_back();
+    parser.close();
+    Storage.setFile(kPath, book);
+    ASSERT_EQ(parser.open(kPath), XtcError::OK);
+    std::vector<uint8_t> partial(width * height);
+    EXPECT_NE(parser.renderPageLayer(0, PageLayer::Base, scratch, draw, partial.data()), XtcError::OK);
+  }
+}
+
 struct DepthCase {
   const char* name;
   uint32_t containerMagic;

@@ -18,6 +18,13 @@
 
 namespace xtc {
 
+enum class PageLayer { Base, GrayLsb, GrayMsb };
+struct PageScratch {
+  uint8_t first[1024];
+  uint8_t second[1024];
+};
+using PixelWriter = void (*)(void* context, uint16_t x, uint16_t y, bool black);
+
 /**
  * XTC File Parser
  *
@@ -68,6 +75,9 @@ class XtcParser {
                              std::function<void(const uint8_t* data, size_t size, size_t offset)> callback,
                              size_t chunkSize = 1024);
 
+  // Render one display pass with bounded memory, pairing corresponding bytes from both XTH planes.
+  XtcError renderPageLayer(uint32_t pageIndex, PageLayer layer, PageScratch& scratch, PixelWriter draw, void* context);
+
   // Get title/author from metadata
   const std::string& getTitle() const { return m_title; }
   const std::string& getAuthor() const { return m_author; }
@@ -80,6 +90,7 @@ class XtcParser {
 
  private:
   HalFile m_file;
+  HalFile m_secondPlane;
   std::string m_filepath;
   bool m_isOpen;
   XtcHeader m_header;
@@ -99,6 +110,7 @@ class XtcParser {
   XtcError readTitle();
   XtcError readAuthor();
   XtcError readChapters();
+  XtcError seekBitmap(uint32_t pageIndex, PageInfo& page, size_t& bitmapSize);
   bool readPageTableEntry(uint32_t pageIndex, PageInfo& info);
 
   // File handle management — reopen on demand, close after use

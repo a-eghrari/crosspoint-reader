@@ -10,6 +10,7 @@
 class XtcReaderActivity final : public ReaderActivity {
   std::shared_ptr<Xtc> xtc;
   uint32_t currentPage = 0;
+  xtc::PageScratch scratch;
 
   enum class StatusBarOverlayPosition { Bottom, Top };
   struct StatusBarInfo {

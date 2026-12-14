@@ -293,7 +293,6 @@ struct Session {
 
 std::unique_ptr<Session> session;
 std::atomic<bool> running{false};
-std::atomic<bool> retryPage{false};
 }  // namespace
 
 bool start() {
@@ -310,8 +309,6 @@ bool start() {
 bool enabled() { return running.load(); }
 bool receiving() { return session && session->phase == Phase::Body; }
 
-void retryWithoutWifi() { retryPage = true; }
-
 void describe(char* text, size_t capacity) {
   if (!session) return;
   char code[25]{};
@@ -322,7 +319,6 @@ void describe(char* text, size_t capacity) {
 void stop() {
   if (!session) return;
   running = false;
-  retryPage = false;
   session.reset();
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
@@ -330,11 +326,6 @@ void stop() {
 
 void tick() {
   if (!session) return;
-  if (retryPage.exchange(false)) {
-    stop();
-    activityManager.requestUpdate();
-    return;
-  }
   if (WiFi.status() != WL_CONNECTED || HalMemory::getInternalHeap().freeBytes < 50 * 1024) {
     stop();
     if (activityManager.isForegroundHomeShown()) activityManager.requestUpdate();

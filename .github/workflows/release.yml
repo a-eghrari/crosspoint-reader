@@ -12,6 +12,8 @@ permissions:
 
 jobs:
   build-release:
+    # Ink releases already carry the tested X4 binary and use a separate version sequence.
+    if: github.repository == 'crosspoint-reader/crosspoint-reader'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

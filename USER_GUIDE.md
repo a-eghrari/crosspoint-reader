@@ -384,7 +384,10 @@ Side buttons, and Taps and gestures where supported by the device. See the
 
 - **Refresh Library** (**Settings → Library**): Rescan the SD card for books while preserving the arrival history of books already in the index.
 
-- **Check for updates**: Check for Crosspoint firmware updates over Wi-Fi. Firmware can also be updated without a USB connection by placing a `firmware.bin` file on the SD card. Neither option is available on the BOOX Picco, which is updated over USB.
+- **Check for Updates** in **Settings → System** checks the [personal fork's latest release](https://github.com/a-eghrari/crosspoint-reader/releases/latest) over Wi-Fi. This build only offers updates from that fork. Official fixes need to be included in a new fork release. Branch pushes and Actions downloads do not appear here.
+  - Wi-Fi updates require an installed Ink release. To switch from any other X4 build, copy the fork's X3/X4 `.bin` to the SD card and select it under **Settings → System → SD Card Firmware Update** once. The BOOX Picco still requires USB.
+  - In `2.1.0-ink.1`, the first part is the CrossPoint source version. It can refer to code still in development. The last number counts personal releases. Only a higher Ink number triggers an update. For example, `2.1.0-ink.2` can update Ink 1, and `2.2.0-ink.3` can update Ink 2. Plain CrossPoint tags are ignored.
+  - To bring in official changes, merge the stable upstream tag into the personal branch and review the changes. Keep `[crosspoint] version` from upstream. For every personal release increase `[ink] revision` in `platformio.ini`, even after a merge. Build and test `gh_release`. Publish the matching tag as a public GitHub release marked Latest, with the prerelease box clear. For example, tag `2.1.0-ink.2` needs the unzipped asset `crosspoint-2.1.0-ink.2-x3-x4.bin`. Attach the license notices and checksum with the firmware.
 
 - **Plugins** (**Settings → Connectivity**): Enable or disable SD-card plugins. Clean installs start disabled; upgrades with existing plugins are kept enabled automatically. Disabling plugins leaves all plugin files on the SD card but stops plugin discovery and execution until they are enabled again.
   - Enabling plugins immediately adds **Plugins** to the Home screen, even when no plugins are installed yet. Sideloaded SD-card plugins work without Plugin Hub.
@@ -399,6 +402,8 @@ Side buttons, and Taps and gestures where supported by the device. See the
 - **Manage Fonts**: Browse, download, and manage custom font families installed from the SD card. See [Custom Fonts (SD Card)](#38-custom-fonts-sd-card) for more information.
 
 #### 3.6.5 OPDS Servers (Multiple Libraries)
+
+Ink reads XTC and XTCH pages in small blocks so that converted PDFs can open with less free memory. Grayscale page turns may take longer on slower SD cards.
 
 You can download EPUB, XTC and XTCH books. For an image book, choose a version sized for your screen. CrossPoint checks the downloaded file header to choose the extension, even when the server URL has no filename. Reading position sync is available for EPUB only.
 

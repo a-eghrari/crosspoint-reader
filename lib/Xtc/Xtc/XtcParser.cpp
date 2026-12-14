@@ -100,6 +100,7 @@ XtcError XtcParser::open(const char* filepath) {
 
 void XtcParser::close() {
   closeFile();
+  if (m_secondPlane.isOpen()) m_secondPlane.close();
   m_isOpen = false;
   m_chaptersLoaded = false;
   m_chapters.clear();
@@ -484,9 +485,7 @@ size_t XtcParser::loadPage(uint32_t pageIndex, uint8_t* buffer, size_t bufferSiz
   return bytesRead;
 }
 
-XtcError XtcParser::loadPageStreaming(uint32_t pageIndex,
-                                      std::function<void(const uint8_t* data, size_t size, size_t offset)> callback,
-                                      size_t chunkSize) {
+XtcError XtcParser::seekBitmap(uint32_t pageIndex, PageInfo& page, size_t& bitmapSize) {
   if (!m_isOpen) {
     return XtcError::FILE_NOT_FOUND;
   }
@@ -495,7 +494,6 @@ XtcError XtcParser::loadPageStreaming(uint32_t pageIndex,
     return XtcError::PAGE_OUT_OF_RANGE;
   }
 
-  PageInfo page;
   if (!readPageTableEntry(pageIndex, page)) {
     return XtcError::READ_ERROR;
   }
@@ -520,7 +518,9 @@ XtcError XtcParser::loadPageStreaming(uint32_t pageIndex,
   // Calculate bitmap size based on bit depth
   // XTG (1-bit): Row-major, ((width+7)/8) * height bytes
   // XTH (2-bit): Two column-major bit planes; each column occupies ceil(height/8) bytes
-  size_t bitmapSize;
+  if (!pageHeader.width || !pageHeader.height || pageHeader.width != page.width || pageHeader.height != page.height) {
+    return XtcError::CORRUPTED_HEADER;
+  }
   if (m_bitDepth == 2) {
     bitmapSize = static_cast<size_t>(pageHeader.width) * ((static_cast<size_t>(pageHeader.height) + 7) / 8) * 2;
   } else {
@@ -532,6 +532,76 @@ XtcError XtcParser::loadPageStreaming(uint32_t pageIndex,
             static_cast<unsigned long>(pageHeader.dataSize), static_cast<unsigned long>(bitmapSize));
     return XtcError::CORRUPTED_HEADER;
   }
+
+  return XtcError::OK;
+}
+
+XtcError XtcParser::renderPageLayer(uint32_t pageIndex, PageLayer layer, PageScratch& scratch, PixelWriter draw,
+                                    void* context) {
+  PageInfo page;
+  size_t bytes;
+  const auto status = seekBitmap(pageIndex, page, bytes);
+  if (status != XtcError::OK) return status;
+  const bool gray = m_bitDepth == 2;
+  const size_t plane = gray ? bytes / 2 : bytes;
+  const size_t stride = ((gray ? page.height : page.width) + 7) / 8;
+  if (!draw || (!gray && layer != PageLayer::Base) || page.offset > UINT64_MAX - sizeof(XtgPageHeader) - bytes) {
+    return XtcError::CORRUPTED_HEADER;
+  }
+  // Keep two forward cursors so each block avoids seeking backwards through the FAT chain.
+  if (gray) {
+    if (!m_secondPlane.isOpen() && !Storage.openFileForRead("XTC", m_filepath.c_str(), m_secondPlane)) {
+      return XtcError::READ_ERROR;
+    }
+    if (!m_secondPlane.seek64(page.offset + sizeof(XtgPageHeader) + plane)) return XtcError::READ_ERROR;
+  }
+  for (size_t offset = 0; offset < plane;) {
+    const size_t count = std::min(sizeof(scratch.first), plane - offset);
+    if (m_file.read(scratch.first, count) != count) return XtcError::READ_ERROR;
+    if (gray && m_secondPlane.read(scratch.second, count) != count) {
+      return XtcError::READ_ERROR;
+    }
+    for (size_t i = 0; i < count; ++i) {
+      const uint8_t first = scratch.first[i];
+      uint8_t mask = ~first;
+      if (gray) {
+        const uint8_t second = scratch.second[i];
+        switch (layer) {
+          case PageLayer::Base:
+            mask = first | second;
+            break;
+          case PageLayer::GrayLsb:
+            mask = ~first & second;
+            break;
+          case PageLayer::GrayMsb:
+            mask = first ^ second;
+            break;
+        }
+      }
+      if (!mask) continue;
+      // XTG runs along rows. XTH runs down columns from right to left.
+      const size_t line = (offset + i) / stride;
+      const size_t position = ((offset + i) % stride) * 8;
+      for (size_t bit = 0; bit < 8; ++bit) {
+        if (!(mask & (0x80 >> bit))) continue;
+        const size_t x = gray ? page.width - 1 - line : position + bit;
+        const size_t y = gray ? position + bit : line;
+        if (x < page.width && y < page.height) draw(context, x, y, layer == PageLayer::Base);
+      }
+    }
+    offset += count;
+  }
+  return XtcError::OK;
+}
+
+XtcError XtcParser::loadPageStreaming(uint32_t pageIndex,
+                                      std::function<void(const uint8_t* data, size_t size, size_t offset)> callback,
+                                      size_t chunkSize) {
+  PageInfo page;
+  size_t bitmapSize;
+  const auto status = seekBitmap(pageIndex, page, bitmapSize);
+  if (status != XtcError::OK) return status;
+  if (!chunkSize) return XtcError::READ_ERROR;
 
   // Read in chunks
   std::vector<uint8_t> chunk(chunkSize);
