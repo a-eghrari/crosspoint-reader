@@ -14,5 +14,8 @@ void sleepImageChanged(const char* path);
 // Returns true if the directory name matches a book cache entry.
 bool isBookCacheDirectoryName(const char* name);
 
+// Move a book together with its reading state, bookmarks, clippings and recent entry.
+bool renameBookWithState(const std::string& oldPath, const std::string& newPath);
+
 // Delete a local book and its local clipping state after the file is removed.
 bool removeBookFile(const std::string& path);

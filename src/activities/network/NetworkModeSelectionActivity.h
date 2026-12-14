@@ -4,7 +4,15 @@
 
 #include "activities/UiListActivity.h"
 
-enum class NetworkMode { JOIN_NETWORK, CONNECT_CALIBRE, CREATE_HOTSPOT, USB_DRIVE, OPDS_BROWSER };
+enum class NetworkMode {
+  JOIN_NETWORK,
+  CONNECT_CALIBRE,
+  CREATE_HOTSPOT,
+  USB_DRIVE,
+  OPDS_BROWSER,
+  BACKGROUND_ON,
+  BACKGROUND_OFF
+};
 
 /**
  * NetworkModeSelectionActivity presents the user with a choice:
@@ -22,13 +30,9 @@ enum class NetworkMode { JOIN_NETWORK, CONNECT_CALIBRE, CREATE_HOTSPOT, USB_DRIV
  */
 class NetworkModeSelectionActivity final : public UiListActivity {
  public:
-  explicit NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
+  explicit NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool failed = false);
 
-#if FREEINK_CAP_USB_MSC
-  static constexpr int MAX_ITEM_COUNT = 5;
-#else
-  static constexpr int MAX_ITEM_COUNT = 4;
-#endif
+  static constexpr int MAX_ITEM_COUNT = 4 + FREEINK_CAP_USB_MSC + FREEINK_DEVICE_X4;
 
   void onModeSelected(NetworkMode mode);
   void onCancel();
@@ -46,4 +50,8 @@ class NetworkModeSelectionActivity final : public UiListActivity {
   freeink::ui::ListItem rowItems_[MAX_ITEM_COUNT]{};
   NetworkMode rowModes_[MAX_ITEM_COUNT]{};
   int rowCount_ = 0;
+#if FREEINK_DEVICE_X4
+  bool handleCustomInput() override;
+  char pairing[96]{};
+#endif
 };

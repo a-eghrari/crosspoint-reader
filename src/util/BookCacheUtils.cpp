@@ -9,7 +9,10 @@
 
 #include <cstring>
 
+#include "BookmarkUtil.h"
 #include "ClippingStore.h"
+#include "CrossPointState.h"
+#include "RecentBooksStore.h"
 
 namespace {
 std::string getBookCachePath(const std::string& path) {
@@ -21,7 +24,58 @@ std::string getBookCachePath(const std::string& path) {
   }
   return "";
 }
+
+bool moveStatePath(const std::string& oldPath, const std::string& newPath, bool& moved) {
+  moved = false;
+  if (oldPath.empty() || !Storage.exists(oldPath.c_str())) return true;
+  if (Storage.exists(newPath.c_str())) {
+    LOG_ERR("FileBrowser", "Rename state target already exists: %s", newPath.c_str());
+    return false;
+  }
+  moved = Storage.rename(oldPath.c_str(), newPath.c_str());
+  if (!moved) LOG_ERR("FileBrowser", "Failed to move rename state: %s -> %s", oldPath.c_str(), newPath.c_str());
+  return moved;
+}
+
+void rollBackStatePath(const std::string& oldPath, const std::string& newPath, const bool moved) {
+  if (moved && !Storage.rename(newPath.c_str(), oldPath.c_str())) {
+    LOG_ERR("FileBrowser", "Failed to roll back rename state: %s -> %s", newPath.c_str(), oldPath.c_str());
+  }
+}
 }  // namespace
+
+bool renameBookWithState(const std::string& oldPath, const std::string& newPath) {
+  const std::string oldCachePath = getBookCachePath(oldPath);
+  // Key only: an old path-only cache for newPath belongs to a different book.
+  const std::string newCachePath = FsHelpers::hasReflowableBookExtension(newPath)
+                                       ? Epub::makeCachePath(newPath, "/.crosspoint", oldPath)
+                                       : getBookCachePath(newPath);
+  const bool hasBookmarks = FsHelpers::hasReflowableBookExtension(oldPath);
+  const std::string oldBookmarkPath = hasBookmarks ? BookmarkUtil::getBookmarkPath(oldPath) : "";
+  const std::string newBookmarkPath = hasBookmarks ? BookmarkUtil::getBookmarkPath(newPath) : "";
+  bool cacheMoved = false;
+  bool bookmarksMoved = false;
+  if (!moveStatePath(oldCachePath, newCachePath, cacheMoved)) return false;
+  if (!moveStatePath(oldBookmarkPath, newBookmarkPath, bookmarksMoved)) {
+    rollBackStatePath(oldCachePath, newCachePath, cacheMoved);
+    return false;
+  }
+  if (!ClippingStore::moveBook(oldPath, newPath)) {
+    LOG_ERR("FileBrowser", "Failed to rename file: %s -> %s", oldPath.c_str(), newPath.c_str());
+    rollBackStatePath(oldBookmarkPath, newBookmarkPath, bookmarksMoved);
+    rollBackStatePath(oldCachePath, newCachePath, cacheMoved);
+    return false;
+  }
+
+  sleepImageChanged(newPath.c_str());
+  RECENT_BOOKS.updatePath(oldPath, newPath, oldCachePath, newCachePath);
+  if (APP_STATE.openEpubPath == oldPath) {
+    APP_STATE.openEpubPath = newPath;
+    if (!APP_STATE.saveToFile()) LOG_ERR("FileBrowser", "Failed to save renamed open-book path");
+  }
+
+  return true;
+}
 
 bool isBookCacheDirectoryName(const char* name) {
   if (!name) {

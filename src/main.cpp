@@ -57,6 +57,7 @@
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/BackgroundTransfer.h"
 #include "network/CrossPointWebServer.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/SyncEngine.h"
@@ -325,8 +326,8 @@ bool deliver(const bleturner::Action action) {
   return false;
 }
 
-bool yieldForRadio() { return true; }        // the reader keeps no parser alive between pages
-bool fileTransferActive() { return false; }  // file transfer is a screen of its own: the radio is off there
+bool yieldForRadio() { return true; }  // the reader keeps no parser alive between pages
+bool fileTransferActive() { return backgroundtransfer::enabled(); }
 void restartIntoBook() { silentRestartToReader(); }
 
 // The radio needs a steady clock while it is up or changing state.
@@ -604,6 +605,7 @@ void enterDeepSleep(bool fromTimeout = false) {
 
   // Stop Bluetooth before plugin delivery can start WiFi; a timeout defers delivery.
   deepSleepInProgress = true;
+  backgroundtransfer::stop();
   const bool bluetoothStopped = bleturner::beforeSleep(2000);
   if (!bluetoothStopped) LOG_ERR("SLP", "Bluetooth did not stop; deferring sleep-event delivery");
   sleepJoinFailed = false;
@@ -1016,7 +1018,7 @@ void loop() {
                               : bleturner::Where::Elsewhere;
   scene.visit = activityManager.visit();
   scene.pageShown = homeShown || remoteContext;
-  scene.storageBusy = activityManager.requiresExclusiveStorageLoop();
+  scene.storageBusy = activityManager.requiresExclusiveStorageLoop() || backgroundtransfer::enabled();
   scene.wifiOn = WiFi.getMode() != WIFI_MODE_NULL;
   bool remoteActed = bleturner::tick(scene);
 
@@ -1200,7 +1202,7 @@ void loop() {
                          halTiltSensor.hadActivity() || remoteActed;
   if (userInput) lastInputTime = millis();
   idleDisplayWhileAwake();
-  if (userInput || activityManager.preventAutoSleep() || debugWifiConnecting ||
+  if (userInput || activityManager.preventAutoSleep() || backgroundtransfer::receiving() || debugWifiConnecting ||
       (debugWebServer && debugWebServer->isRunning())) {
     lastActivityTime = millis();         // Reset inactivity timer
     powerManager.setPowerSaving(false);  // Restore normal CPU frequency on user activity
@@ -1342,12 +1344,15 @@ void loop() {
       return;
     }
     skipLoopDelay = activityManager.skipLoopDelay();
+    if (backgroundtransfer::enabled()) backgroundtransfer::tick();
   }
 
   // Add delay at the end of the loop to prevent tight spinning
   // When an activity requests skip loop delay (e.g., webserver running), use yield() for faster response
   // Otherwise, use longer delay to save power
-  if (skipLoopDelay) {
+  if (backgroundtransfer::receiving()) {
+    delay(1);
+  } else if (skipLoopDelay) {
     powerManager.setPowerSaving(false);  // Make sure we're at full performance when skipLoopDelay is requested
     yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
   } else {

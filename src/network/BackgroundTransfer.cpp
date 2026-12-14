@@ -1,0 +1,355 @@
+#include "BackgroundTransfer.h"
+
+#if FREEINK_DEVICE_X4
+#include <DeviceSecret.h>
+#include <FsHelpers.h>
+#include <HalGPIO.h>
+#include <HalMemory.h>
+#include <HalStorage.h>
+#include <LibraryBuilder.h>
+#include <Logging.h>
+#include <Memory.h>
+#include <WiFi.h>
+#include <esp_random.h>
+#include <fcntl.h>
+#include <lwip/sockets.h>
+#include <unistd.h>
+#include <wolfssl/options.h>
+#include <wolfssl/wolfcrypt/hash.h>
+#include <wolfssl/wolfcrypt/hmac.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <string_view>
+
+#include "CrossPointState.h"
+#include "RecentBooksStore.h"
+#include "activities/ActivityManager.h"
+#include "util/BookCacheUtils.h"
+
+namespace backgroundtransfer {
+namespace {
+constexpr char PART[] = "/.crosspoint/pi-incoming.part";
+constexpr char ROOT[] = "/Books";
+constexpr size_t NAME_BYTES = 128;
+constexpr size_t TAG = 32;
+constexpr size_t BLOCK = 2048;
+constexpr size_t COMMAND = 5 + 2 * NAME_BYTES;
+constexpr size_t REPLY = 5 + NAME_BYTES;
+constexpr uint32_t IDLE_MS = 20000;
+constexpr uint32_t AUTH_MS = 5000;
+constexpr uint32_t MAX_BYTES = 512UL * 1024 * 1024;
+
+bool nonblocking(int fd) { return fcntl(fd, F_SETFL, O_NONBLOCK) == 0; }
+
+void release(int& fd) {
+  if (fd >= 0) close(fd);
+  fd = -1;
+}
+
+bool validName(const char* name) {
+  const size_t len = strnlen(name, NAME_BYTES);
+  if (!len || len == NAME_BYTES || name[0] == '.' || name[0] == ' ' ||
+      !FsHelpers::isSafePathComponent(std::string_view(name, len))) {
+    return false;
+  }
+  const std::string_view file(name, len);
+  const auto dot = file.rfind('.');
+  if (dot == file.npos) return false;
+  const auto ext = file.substr(dot);
+  if (ext != ".epub" && ext != ".xtc" && ext != ".xtch") return false;
+  // Pi editions have an eight-digit suffix. A case-only rename uses a recorded intermediate name.
+  const auto stem = file.substr(0, dot);
+  constexpr auto hex = "0123456789abcdef";
+  if (stem.size() == 22 && stem.substr(0, 6) == "Shelf-" && stem.find_first_not_of(hex, 6) == stem.npos) return true;
+  return dot > 11 && stem.substr(dot - 11, 3) == " - " && stem.find_first_not_of(hex, dot - 8) == stem.npos;
+}
+
+bool mayChange(const char* name, char* scratch, size_t capacity) {
+  if (activityManager.isForegroundHomeShown()) return true;
+  const char* path = activityManager.visibleBookPath();
+  if (!path) return false;
+  // Resolve the FAT name, including when the open path uses a short-name alias.
+  auto active = Storage.open(path);
+  return active && active.getName(scratch, capacity) && strcmp(name, scratch);
+}
+
+enum class Phase { Hello, Challenge, Request, Listing, Accept, Body, Result };
+
+struct Session {
+  int listener = -1;
+  int client = -1;
+  Phase phase = Phase::Hello;
+  size_t used = 0;
+  uint32_t lastByte = 0;
+  uint32_t accepted = 0;
+  uint32_t remaining = 0;
+  uint32_t total = 0;
+  HalFile file;
+  bool staged = false;
+  char dest[sizeof(ROOT) + NAME_BYTES + 1]{};
+  uint8_t key[12]{};
+  uint8_t identity[32]{};
+  uint8_t chain[TAG]{};
+  Hmac mac{};
+  uint8_t buf[BLOCK + TAG]{};
+
+  ~Session() {
+    reset();
+    release(listener);
+    memset(key, 0, sizeof(key));
+  }
+
+  void reset() {
+    release(client);
+    if (file) file.close();
+    if (staged) Storage.remove(PART);
+    staged = false;
+    phase = Phase::Hello;
+    used = 0;
+  }
+
+  bool init() {
+    uint8_t secret[32];
+    if (!deviceSecret(secret)) return false;
+    memcpy(buf, secret, 32);
+    memcpy(buf + 32, "xteink-pi", 9);
+    if (wc_Sha256Hash(buf, 41, identity)) return false;
+    // Domain separate from /api/status, which hashes secret || plugin.
+    memcpy(buf, "X4-inbox-v1", 11);
+    memcpy(buf + 11, secret, 32);
+    if (wc_Sha256Hash(buf, 43, chain)) return false;
+    memcpy(key, chain, sizeof(key));
+    memset(buf, 0, sizeof(buf));
+
+    listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (listener < 0 || !nonblocking(listener)) return false;
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(8135);
+    addr.sin_addr.s_addr = static_cast<uint32_t>(WiFi.localIP());
+    return bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 && listen(listener, 1) == 0;
+  }
+
+  // One command per connection. Both peers supply a fresh nonce. Each frame authenticates
+  // the direction and the preceding tag, including the end of a directory listing.
+  bool sign(uint8_t type, size_t length) {
+    if (wc_HmacInit(&mac, nullptr, INVALID_DEVID)) return false;
+    const bool ok = !wc_HmacSetKey(&mac, WC_SHA256, key, sizeof(key)) && !wc_HmacUpdate(&mac, &type, 1) &&
+                    !wc_HmacUpdate(&mac, chain, TAG) && !wc_HmacUpdate(&mac, buf, length) && !wc_HmacFinal(&mac, chain);
+    wc_HmacFree(&mac);
+    return ok;
+  }
+
+  bool verify(size_t length) {
+    if (!sign('P', length)) return false;
+    uint8_t diff = 0;
+    for (size_t i = 0; i < TAG; i++) diff |= chain[i] ^ buf[length + i];
+    return diff == 0;
+  }
+
+  bool reply(char code, Phase next = Phase::Result, uint32_t size = 0) {
+    buf[0] = code;
+    const uint32_t net = htonl(size);
+    memcpy(buf + 1, &net, 4);
+    if (next != Phase::Listing) memset(buf + 5, 0, NAME_BYTES);
+    if (!sign('X', REPLY)) return false;
+    memcpy(buf + REPLY, chain, TAG);
+    phase = next;
+    return true;
+  }
+
+  bool nextEntry() {
+    auto entry = file.openNextFile();
+    if (!entry) return reply('K');
+    auto* name = reinterpret_cast<char*>(buf + 5);
+    memset(name, 0, NAME_BYTES + 1);
+    // Read long unrelated names into the unused block buffer before filtering them.
+    if (!entry.isDirectory() && !entry.getName(name, sizeof(buf) - 5)) return reply('E');
+    if (entry.isDirectory() || !validName(name)) {
+      memset(buf + 5, 0, NAME_BYTES);
+      return reply('S', Phase::Listing);
+    }
+    if (entry.fileSize64() > UINT32_MAX) return reply('S', Phase::Listing);
+    return reply('I', Phase::Listing, entry.size());
+  }
+
+  bool request() {
+    if (!verify(COMMAND)) return false;
+    const char op = buf[0];
+    if (op == 'L' || op == 'C') {
+      if (op == 'C' && !Storage.ensureDirectoryExists(ROOT)) return reply('E');
+      file = Storage.open(ROOT);
+      return file && file.isDirectory() ? nextEntry() : reply('E');
+    }
+
+    const auto* name = reinterpret_cast<const char*>(buf + 5);
+    const auto* target = name + NAME_BYTES;
+    if (!validName(name)) return reply('E');
+    snprintf(dest, sizeof(dest), "%s/%s", ROOT, name);
+    uint32_t net;
+    memcpy(&net, buf + 1, 4);
+    total = ntohl(net);
+    if (op == '?') {
+      auto dir = Storage.open(ROOT);
+      if (!dir || !dir.isDirectory()) return reply('E');
+      return reply(Storage.exists(dest) ? 'Y' : 'N');
+    }
+    if (!total) return reply('E');
+    if (op == 'U') {
+      if (total > MAX_BYTES) return reply('E');
+      if (Storage.exists(dest)) return reply('E');
+      if (!Storage.openFileForWrite("PI", PART, file)) return reply('E');
+      staged = true;
+      remaining = total;
+      return reply('A', Phase::Accept);
+    }
+
+    if (op != 'D' && op != 'R') return reply('E');
+    if (!mayChange(name, reinterpret_cast<char*>(buf + COMMAND), sizeof(buf) - COMMAND)) return reply('B');
+    {
+      auto source = Storage.open(dest);
+      char actual[NAME_BYTES + 1]{};
+      if (!source || source.isDirectory() || source.fileSize64() != total || !source.getName(actual, sizeof(actual)) ||
+          strcmp(actual, name))
+        return reply('E');
+    }
+    if (op == 'D') {
+      if (!removeBookFile(dest)) return reply('E');
+      RECENT_BOOKS.removeByPath(dest);
+      if (APP_STATE.openEpubPath == dest) {
+        APP_STATE.openEpubPath.clear();
+        APP_STATE.saveToFile();
+      }
+    } else {
+      if (!validName(target) || strcmp(strrchr(name, '.'), strrchr(target, '.'))) return reply('E');
+      const std::string path = std::string(ROOT) + "/" + target;
+      if (Storage.exists(path.c_str()) || !renameBookWithState(dest, path)) return reply('E');
+    }
+    library::markLibraryIndexDirty();
+    if (activityManager.isForegroundHomeShown()) activityManager.goHome();
+    return reply('K');
+  }
+
+  bool writeBlock(size_t n) {
+    if (!verify(n) || file.write(buf, n) != n) return false;
+    remaining -= n;
+    if (remaining) return true;
+    if (!file.close() || Storage.exists(dest)) return reply('E');
+    auto check = Storage.open(PART);
+    if (!check || check.fileSize64() != total) return reply('E');
+    check.close();
+    if (!Storage.rename(PART, dest)) return reply('E');
+    staged = false;
+    library::markLibraryIndexDirty();
+    return reply('K');
+  }
+
+  // Perform one nonblocking socket operation. A short read or write resumes next tick.
+  bool step() {
+    const bool output =
+        phase == Phase::Challenge || phase == Phase::Listing || phase == Phase::Accept || phase == Phase::Result;
+    const size_t block = std::min<size_t>(BLOCK, remaining);
+    size_t len = REPLY + TAG;
+    if (phase == Phase::Hello) len = 16;
+    if (phase == Phase::Challenge) len = 16 + TAG;
+    if (phase == Phase::Request) len = COMMAND + TAG;
+    if (phase == Phase::Body) len = block + TAG;
+    const int n = output ? send(client, buf + used, len - used, 0) : recv(client, buf + used, len - used, 0);
+    if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+    if (!n) return false;
+    lastByte = millis();
+    used += n;
+    if (used < len) return true;
+    used = 0;
+    switch (phase) {
+      case Phase::Hello:
+        memcpy(chain, identity, TAG);
+        esp_fill_random(buf + 16, 16);
+        if (!sign('X', 32)) return false;
+        memmove(buf, buf + 16, 16);
+        memcpy(buf + 16, chain, TAG);
+        phase = Phase::Challenge;
+        return true;
+      case Phase::Challenge:
+        phase = Phase::Request;
+        return true;
+      case Phase::Request:
+        return request();
+      case Phase::Listing:
+        return nextEntry();
+      case Phase::Accept:
+        phase = Phase::Body;
+        return true;
+      case Phase::Body:
+        return writeBlock(block);
+      case Phase::Result:
+        return false;
+    }
+    return false;
+  }
+};
+
+std::unique_ptr<Session> session;
+std::atomic<bool> running{false};
+std::atomic<bool> retryPage{false};
+}  // namespace
+
+bool start() {
+  if (!gpio.deviceIsX4() || WiFi.status() != WL_CONNECTED || session) return false;
+  auto candidate = makeUniqueNoThrow<Session>();
+  if (!candidate || !candidate->init() || HalMemory::getInternalHeap().freeBytes < 64 * 1024) return false;
+  session = std::move(candidate);
+  running = true;
+  WiFi.setSleep(true);
+  LOG_INF("PI", "Background receiver started (%u bytes)", static_cast<unsigned>(sizeof(Session)));
+  return true;
+}
+
+bool enabled() { return running.load(); }
+bool receiving() { return session && session->phase == Phase::Body; }
+
+void retryWithoutWifi() { retryPage = true; }
+
+void describe(char* text, size_t capacity) {
+  if (!session) return;
+  char code[25]{};
+  for (size_t i = 0; i < sizeof(session->key); ++i) snprintf(code + i * 2, 3, "%02x", session->key[i]);
+  snprintf(text, capacity, "%s  (%s)", code, WiFi.localIP().toString().c_str());
+}
+
+void stop() {
+  if (!session) return;
+  running = false;
+  retryPage = false;
+  session.reset();
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+}
+
+void tick() {
+  if (!session) return;
+  if (retryPage.exchange(false)) {
+    stop();
+    activityManager.requestUpdate();
+    return;
+  }
+  if (WiFi.status() != WL_CONNECTED || HalMemory::getInternalHeap().freeBytes < 50 * 1024) {
+    stop();
+    if (activityManager.isForegroundHomeShown()) activityManager.requestUpdate();
+    return;
+  }
+  auto& s = *session;
+  if (s.client < 0) {
+    s.client = accept(s.listener, nullptr, nullptr);
+    if (s.client < 0) return;
+    s.accepted = s.lastByte = millis();
+    if (!nonblocking(s.client)) s.reset();
+    return;
+  }
+  const bool handshake = s.phase == Phase::Hello || s.phase == Phase::Challenge || s.phase == Phase::Request;
+  if (millis() - s.lastByte > IDLE_MS || (handshake && millis() - s.accepted > AUTH_MS) || !s.step()) s.reset();
+}
+}  // namespace backgroundtransfer
+#endif

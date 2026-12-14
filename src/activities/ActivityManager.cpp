@@ -432,6 +432,13 @@ bool ActivityManager::isForegroundReader() const {
   return pendingAction == PendingAction::None && currentActivity && currentActivity->isReaderActivity();
 }
 
+const char* ActivityManager::visibleBookPath() const {
+  // The caller holds the render lock. Exclude selection overlays and end-of-book suggestions.
+  if (!isForegroundReader() || !currentActivity->acceptsRemoteInput()) return nullptr;
+  auto* reader = static_cast<ReaderActivity*>(currentActivity.get());
+  return reader->inputOverPage() ? nullptr : reader->bookPath.c_str();
+}
+
 bool ActivityManager::isRemoteReaderContext() const {
   return pendingAction == PendingAction::None && currentActivity && currentActivity->acceptsRemoteInput();
 }

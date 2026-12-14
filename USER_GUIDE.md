@@ -151,6 +151,17 @@ The index is created automatically the first time the Library is opened, and it 
 
 ### 3.5 File Transfer Screen
 
+**Background transfers on X4 (personal build)**
+
+1. Pair your X4 with the Pi dashboard using **Join a Network** once. Exit the transfer screen.
+2. Choose **File Transfer → Turn on background transfers** and join the same trusted Wi-Fi as the Pi. The list reopens with an address and a private code under **Turn off background transfers**.
+3. The first time, open the reader button on your Pi dashboard, expand **Background transfers**, enter the X4 address and code and choose **Link X4**. If the X4 address changes, link it again. Keep the code private.
+4. Press **Back** to read. **File Transfer (on)** on Home shows the session is active. Shelf books can arrive, change names and be removed while you read. Changes to the open book wait until you close it. During a menu or file operation return Home to let pending changes finish.
+5. Choose **File Transfer → Turn off background transfers** to save power. Sleep, restart, another network mode, loss of Wi-Fi or low memory can also end the session. Turning it off during an upload discards the partial copy. The Pi will try again when you reconnect.
+
+The background mode requires the updated Pi software. For books over 512 MiB use regular File Transfer. The Bluetooth page turner pauses during a background session. It uses a local connection on TCP 8135. The Pi and X4 check each other's identity and authenticate transfers. Book data and names travel without encryption. Use trusted Wi-Fi. Never forward the reader port to the internet. The full file manager, settings and WebDAV are available separately through the normal transfer screen.
+
+
 The File Transfer screen allows you to upload and manage files on the device. When you enter the screen, choose **Join a Network**, **Calibre Wireless**, or **Create Hotspot**. The reader then starts the web server for the selected mode. The screen also lists **OPDS Browser**, which opens your OPDS catalogs; with no server configured it opens the server list so you can add one (see [OPDS Servers](#365-opds-servers-multiple-libraries)). When the plugin system is off and a server is configured, OPDS Browser is on the Home screen instead.
 
 See the [web server docs](./docs/webserver.md) for more information on how to connect to the web server and upload files.

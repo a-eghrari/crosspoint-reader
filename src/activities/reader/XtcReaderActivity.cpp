@@ -2,6 +2,7 @@
 
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Memory.h>
@@ -15,6 +16,7 @@
 #include "XtcReaderChapterSelectionActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/BackgroundTransfer.h"
 
 bool XtcReaderActivity::loadBook() {
   auto loadedXtc = makeUniqueNoThrow<Xtc>(bookPath, "/.crosspoint");
@@ -29,6 +31,12 @@ bool XtcReaderActivity::loadBook() {
   xtc = std::move(loadedXtc);
   xtc->setupCacheDir();
   loadProgress();
+  if (backgroundtransfer::enabled()) {
+    const size_t w = xtc->getPageWidth();
+    const size_t h = xtc->getPageHeight();
+    const size_t bytes = xtc->getBitDepth() == 2 ? w * ((h + 7) / 8) * 2 : ((w + 7) / 8) * h;
+    if (HalMemory::getInternalHeap().largestBlockBytes < bytes) backgroundtransfer::stop();
+  }
   return true;
 }
 
@@ -67,7 +75,6 @@ void XtcReaderActivity::renderBook() {
   }
 
   renderPage();
-  saveProgress();
 }
 
 XtcReaderActivity::StatusBarInfo XtcReaderActivity::getStatusBarInfo() const {
@@ -156,6 +163,10 @@ void XtcReaderActivity::renderPage() {
 
   uint8_t* pageBuffer = static_cast<uint8_t*>(malloc(pageBufferSize));
   if (!pageBuffer) {
+    if (backgroundtransfer::enabled()) {
+      backgroundtransfer::retryWithoutWifi();
+      return;
+    }
     LOG_ERR("XTR", "Failed to allocate page buffer (%lu bytes)", pageBufferSize);
     renderer.clearScreen();
     renderer.drawCenteredText(UI_12_FONT_ID, 300, tr(STR_MEMORY_ERROR), true, EpdFontFamily::BOLD);
@@ -258,6 +269,7 @@ void XtcReaderActivity::renderPage() {
 
     LOG_DBG("XTR", "Rendered page %lu/%lu (2-bit grayscale)", currentPage + 1, xtc->getPageCount());
     markPageRendered();
+    saveProgress();
     return;
   } else {
     const size_t srcRowBytes = (pageWidth + 7) / 8;
@@ -289,6 +301,7 @@ void XtcReaderActivity::renderPage() {
 
   LOG_DBG("XTR", "Rendered page %lu/%lu (%u-bit)", currentPage + 1, xtc->getPageCount(), bitDepth);
   markPageRendered();
+  saveProgress();
 }
 
 bool XtcReaderActivity::pageTurn(bool isForward) {

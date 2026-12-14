@@ -1,13 +1,16 @@
 #include "NetworkModeSelectionActivity.h"
 
 #include <GfxRenderer.h>
+#include <HalGPIO.h>
 #include <I18n.h>
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
+#include "activities/RenderLock.h"
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
+#include "network/BackgroundTransfer.h"
 
 namespace fui = freeink::ui;
 
@@ -21,6 +24,9 @@ struct ModeRow {
 
 constexpr ModeRow MODE_ROWS[] = {
     {NetworkMode::JOIN_NETWORK, StrId::STR_JOIN_NETWORK, StrId::STR_JOIN_DESC, UIIcon::Wifi},
+#if FREEINK_DEVICE_X4
+    {NetworkMode::BACKGROUND_ON, StrId::STR_PI_ENABLE, StrId::STR_PI_DESC, UIIcon::Wifi},
+#endif
     {NetworkMode::CONNECT_CALIBRE, StrId::STR_CALIBRE_WIRELESS, StrId::STR_CALIBRE_DESC, UIIcon::Library},
     {NetworkMode::CREATE_HOTSPOT, StrId::STR_CREATE_HOTSPOT, StrId::STR_HOTSPOT_DESC, UIIcon::Hotspot},
     {NetworkMode::OPDS_BROWSER, StrId::STR_OPDS_BROWSER, StrId::STR_OPDS_DESC, UIIcon::Book},
@@ -31,7 +37,8 @@ constexpr ModeRow MODE_ROWS[] = {
 static_assert(sizeof(MODE_ROWS) / sizeof(MODE_ROWS[0]) == NetworkModeSelectionActivity::MAX_ITEM_COUNT);
 }  // namespace
 
-NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
+NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                                                           bool failed)
     : UiListActivity("NetworkModeSelection", renderer, mappedInput) {
   // Home shows OPDS in its Plugins slot while plugins are off and a server
   // exists, so the row is listed here only in the other cases.
@@ -40,15 +47,49 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
   // buildScreen() call.
   for (const ModeRow& row : MODE_ROWS) {
     if (row.mode == NetworkMode::OPDS_BROWSER && opdsOnHome) continue;
+#if FREEINK_DEVICE_X4
+    if (row.mode == NetworkMode::BACKGROUND_ON && !gpio.deviceIsX4()) continue;
+#endif
     fui::ListItem item;
     item.label = I18N.get(row.label);
     item.subtitle = I18N.get(row.desc);
     item.icon = listIconFor(row.icon, 32);  // subtitle rows carry the larger icon
     item.actionValue = static_cast<int16_t>(rowCount_);
     rowModes_[rowCount_] = row.mode;
+#if FREEINK_DEVICE_X4
+    if (row.mode == NetworkMode::BACKGROUND_ON) {
+      if (backgroundtransfer::enabled()) {
+        char details[48]{};
+        backgroundtransfer::describe(details, sizeof(details));
+        snprintf(pairing, sizeof(pairing), "%s: %s", tr(STR_PI_CODE), details);
+        item.label = tr(STR_PI_DISABLE);
+        item.subtitle = pairing;
+        rowModes_[rowCount_] = NetworkMode::BACKGROUND_OFF;
+      } else if (failed) {
+        item.subtitle = tr(STR_PI_FAILED);
+      }
+    }
+#endif
     rowItems_[rowCount_++] = item;
   }
 }
+
+#if FREEINK_DEVICE_X4
+bool NetworkModeSelectionActivity::handleCustomInput() {
+  if (!pairing[0] || backgroundtransfer::enabled()) return false;
+  RenderLock lock;
+  for (int i = 0; i < rowCount_; ++i) {
+    if (rowModes_[i] != NetworkMode::BACKGROUND_OFF) continue;
+    rowItems_[i].label = tr(STR_PI_ENABLE);
+    rowItems_[i].subtitle = tr(STR_PI_FAILED);
+    rowModes_[i] = NetworkMode::BACKGROUND_ON;
+    pairing[0] = 0;
+    requestUpdate();
+    return true;
+  }
+  return false;
+}
+#endif
 
 int NetworkModeSelectionActivity::listCount() const { return rowCount_; }
 

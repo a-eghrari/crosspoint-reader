@@ -16,6 +16,7 @@
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/BackgroundTransfer.h"
 #include "util/PluginEvents.h"
 
 namespace fui = freeink::ui;
@@ -89,6 +90,7 @@ void WifiSelectionActivity::onPromptEvent(const fui::ActionEvent& event, void* u
 
 void WifiSelectionActivity::onEnter() {
   Activity::onEnter();
+  backgroundtransfer::stop();
 
   // Load saved WiFi credentials - SD card operations need lock as we use SPI
   // for both

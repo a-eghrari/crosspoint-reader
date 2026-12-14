@@ -17,6 +17,7 @@
 #include "activities/network/CalibreConnectActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/BackgroundTransfer.h"
 #include "util/PluginEvents.h"
 #include "util/QrUtils.h"
 #include "util/TaskWatchdog.h"
@@ -114,6 +115,7 @@ void CrossPointWebServerActivity::onExit() {
   LOG_DBG("WEBACT", "Free heap at onExit start: %d bytes", ESP.getFreeHeap());
 
   state = WebServerActivityState::SHUTTING_DOWN;
+  if (backgroundtransfer::enabled()) return;
   webServer.reset();
   stopDnsServer();
   MDNS.end();
@@ -138,6 +140,11 @@ void CrossPointWebServerActivity::onExit() {
 }
 
 void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) {
+  backgroundtransfer::stop();
+  if (mode == NetworkMode::BACKGROUND_OFF) {
+    onGoHome();
+    return;
+  }
   // Join Network brings up WiFi + the web server + TLS relays, whose working set
   // needs a large *contiguous* block. After reading/browsing the heap is
   // fragmented enough that tight boards (X3) abort mid-activation. Reboot once
@@ -148,7 +155,9 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
   }
 
   const char* modeName = "Join Network";
-  if (mode == NetworkMode::CONNECT_CALIBRE) {
+  if (mode == NetworkMode::BACKGROUND_ON) {
+    modeName = "Background transfer";
+  } else if (mode == NetworkMode::CONNECT_CALIBRE) {
     modeName = "Connect to Calibre";
   } else if (mode == NetworkMode::CREATE_HOTSPOT) {
     modeName = "Create Hotspot";
@@ -199,7 +208,7 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
     return;
   }
 
-  if (mode == NetworkMode::JOIN_NETWORK) {
+  if (mode == NetworkMode::JOIN_NETWORK || mode == NetworkMode::BACKGROUND_ON) {
     // STA mode - launch WiFi selection
     LOG_DBG("WEBACT", "Turning on WiFi (STA mode)...");
     WiFi.mode(WIFI_STA);
@@ -226,6 +235,20 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
 void CrossPointWebServerActivity::onWifiSelectionComplete(const bool connected) {
   LOG_DBG("WEBACT", "WifiSelectionActivity completed, connected=%d", connected);
 
+  if (networkMode == NetworkMode::BACKGROUND_ON) {
+    const bool started = connected && backgroundtransfer::start();
+    if (!started) WiFi.mode(WIFI_OFF);
+    state = WebServerActivityState::MODE_SELECTION;
+    startActivityForResult(std::make_unique<NetworkModeSelectionActivity>(renderer, mappedInput, connected && !started),
+                           [this](const ActivityResult& result) {
+                             if (result.isCancelled) {
+                               onGoHome();
+                             } else {
+                               onNetworkModeSelected(std::get<NetworkModeResult>(result.data).mode);
+                             }
+                           });
+    return;
+  }
   if (connected) {
     // Get connection info before exiting subactivity
     isApMode = false;
