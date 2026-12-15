@@ -1,8 +1,6 @@
 #include <BoardConfig.h>
 
 #if FREEINK_DEVICE_X4
-#include "InkTransport.h"
-
 #include <HalMemory.h>
 #include <Logging.h>
 #include <SecureHttpClient.h>
@@ -15,7 +13,9 @@
 #include <string_view>
 
 #include "InkRoot.h"
+#include "InkTransport.h"
 #include "OpdsServerStore.h"
+#include "util/TaskWatchdog.h"
 
 namespace backgroundtransfer {
 namespace {
@@ -65,7 +65,10 @@ bool InkTransport::start(const uint8_t* secret, const uint8_t* identity) {
 
 void InkTransport::stop() {
   cancel = true;
-  while (!done) delay(1);
+  while (!done) {
+    resetTaskWatchdogIfSubscribed();
+    delay(1);
+  }
   memset(post, 0, sizeof(post));
 }
 
@@ -145,7 +148,10 @@ void InkTransport::run() {
     if (heap.freeBytes < 96 * 1024 || heap.largestBlockBytes < 20 * 1024) return;
     rows = 0;
     memset(post + 72, 0, TICKET);
-    if (millis() - started >= 300000) memset(post + 64, 0, 8);
+    if (millis() - started >= 300000) {
+      if (!linked) return;
+      memset(post + 64, 0, 8);
+    }
     const bool complete = poll();
     if (!publish(Event::Reset)) return;
     const uint32_t wait = complete ? 30000 : 5000;

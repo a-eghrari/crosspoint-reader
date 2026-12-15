@@ -59,11 +59,23 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
     item.actionValue = static_cast<int16_t>(rowCount_);
     rowModes_[rowCount_] = row.mode;
 #if FREEINK_DEVICE_X4
+    if (remote) {
+      for (const auto& server : OPDS_STORE.getServers()) {
+        if (server.name != "Ink" || server.url.size() >= sizeof(remoteAddress)) continue;
+        snprintf(remoteAddress, sizeof(remoteAddress), "%s", server.url.c_str());
+        item.subtitle = remoteAddress;
+        break;
+      }
+    }
     if (remote || row.mode == NetworkMode::BACKGROUND_ON) {
       if (backgroundtransfer::enabled() && remote == backgroundtransfer::isRemote()) {
         char details[48]{};
         backgroundtransfer::describe(details, sizeof(details));
-        snprintf(pairing, sizeof(pairing), "%s: %s", remote ? tr(STR_INK_LINK) : tr(STR_PI_CODE), details);
+        if (remote) {
+          snprintf(pairing, sizeof(pairing), "%s  %s", details, tr(STR_INK_LINK));
+        } else {
+          snprintf(pairing, sizeof(pairing), "%s: %s", tr(STR_PI_CODE), details);
+        }
         linked = remote && backgroundtransfer::linked();
         item.label = remote ? tr(STR_INK_OFF) : tr(STR_PI_DISABLE);
         item.subtitle = linked ? tr(STR_INK_LINKED) : pairing;

@@ -54,6 +54,7 @@ class NetworkModeSelectionActivity final : public UiListActivity {
 #if FREEINK_DEVICE_X4
   bool handleCustomInput() override;
   bool linked = false;
+  char remoteAddress[128]{};
   char pairing[96]{};
 #endif
 };

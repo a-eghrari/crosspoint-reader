@@ -365,9 +365,7 @@ bool start(bool outbound) {
 }
 
 bool enabled() { return running.load(); }
-bool receiving() {
-  return session && (session->phase == Phase::Body || (session->remote && session->staged));
-}
+bool receiving() { return session && (session->phase == Phase::Body || (session->remote && session->staged)); }
 bool isRemote() { return session && session->remote; }
 bool linked() { return isRemote() && session->remote->linked; }
 
