@@ -1,0 +1,81 @@
+name: Ink 2 checks
+on:
+  push:
+    branches: [test/ink2-remote]
+permissions:
+  contents: read
+jobs:
+  format:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          pip install clang-format==21.1.8
+          git diff --name-only 62c4501afb503de4cd0e3b7d69f326bf7718829d HEAD -- '*.cpp' '*.h' | while read f; do git update-index --add --cacheinfo 100644,$(git rev-parse HEAD:README.md),"$f"; done
+          ./bin/clang-format-fix -g
+          git diff HEAD -- '*.h' '*.cpp'
+          git diff --quiet HEAD -- '*.h' '*.cpp'
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+          enable-cache: false
+
+      - name: Install PlatformIO Core
+        run: |
+          uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.1.19.zip
+          # platform-espressif32's builder/main.py imports these unconditionally; its own
+          # penv bootstrap (builder/penv_setup.py) is supposed to install them automatically
+          # but isn't picking them up reliably in this runner image, so pin them explicitly.
+          uv pip install --system -U "littlefs-python>=0.16.0" "fatfs-ng>=0.1.14" "pyyaml>=6.0.2" \
+            "rich-click>=1.8.6" "zopfli>=0.2.2" "intelhex>=2.3.0" "rich>=14.0.0" "urllib3<2" \
+            "cryptography>=45.0.3" "certifi>=2025.8.3" "ecdsa>=0.19.1" "bitstring>=4.3.1" \
+            "reedsolo>=1.5.3,<1.8" "esp-idf-size>=2.0.0" "esp-coredump>=1.14.0"
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-v3-${{ runner.os }}-gh_release-${{ hashFiles('platformio.ini', 'scripts/patch_pioarduino_cache.py') }}
+          restore-keys: pio-v3-${{ runner.os }}-gh_release-
+
+      - name: Pin pioarduino core inside the platform penv
+        run: |
+          set -euo pipefail
+          # Envs with custom_sdkconfig (default, sticky) run a nested `pio run` from
+          # ~/.platformio/penv. The platform bootstraps that penv with an open-ended
+          # "pioarduino>=6.1.19", which now resolves to 6.2.0. That core wants
+          # tool-scons 4.11.1 while platform 55.03.311 pins 4.8.1; the two keep
+          # reinstalling over each other and the running SCons loses its package
+          # mid-build ("No module named 'SCons.Tool.FortranCommon'"). Keep the penv
+          # core on the same version as the outer core installed above.
+          # See https://github.com/pioarduino/platform-espressif32/issues/529
+          pio pkg install -e gh_release
+          uv pip install --python ~/.platformio/penv/bin/python "pioarduino==6.1.19"
+          ~/.platformio/penv/bin/pio --version
+
+      - name: Build gh_release firmware
+        run: |
+          set -euo pipefail
+          pio run -e gh_release | tee pio.log
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: ink2
+          path: .pio/build/gh_release/firmware.bin
+          if-no-files-found: error
+
