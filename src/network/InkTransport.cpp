@@ -101,7 +101,9 @@ bool InkTransport::poll() {
   freeink::SecureHttpClient http;
   http.setCACert(INK_ROOT);
   http.setTimeout(3500);
-  const auto abort = [this]() { return cancel || chapterPending || HalMemory::getInternalHeap().freeBytes < 50 * 1024; };
+  const auto abort = [this]() {
+    return cancel || chapterPending || HalMemory::getInternalHeap().freeBytes < 50 * 1024;
+  };
   while (!cancel && !chapterPending) {
     const auto heap = HalMemory::getInternalHeap();
     if (heap.freeBytes < 70 * 1024 || heap.largestBlockBytes < 18 * 1024) return false;
