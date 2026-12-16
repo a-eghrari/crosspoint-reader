@@ -155,7 +155,7 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
   }
 
   const char* modeName = "Join Network";
-  if (mode == NetworkMode::BACKGROUND_ON) {
+  if (mode == NetworkMode::BACKGROUND_ON || mode == NetworkMode::REMOTE_ON) {
     modeName = "Background transfer";
   } else if (mode == NetworkMode::CONNECT_CALIBRE) {
     modeName = "Connect to Calibre";
@@ -208,7 +208,7 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
     return;
   }
 
-  if (mode == NetworkMode::JOIN_NETWORK || mode == NetworkMode::BACKGROUND_ON) {
+  if (mode == NetworkMode::JOIN_NETWORK || mode == NetworkMode::BACKGROUND_ON || mode == NetworkMode::REMOTE_ON) {
     // STA mode - launch WiFi selection
     LOG_DBG("WEBACT", "Turning on WiFi (STA mode)...");
     WiFi.mode(WIFI_STA);
@@ -235,8 +235,8 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
 void CrossPointWebServerActivity::onWifiSelectionComplete(const bool connected) {
   LOG_DBG("WEBACT", "WifiSelectionActivity completed, connected=%d", connected);
 
-  if (networkMode == NetworkMode::BACKGROUND_ON) {
-    const bool started = connected && backgroundtransfer::start();
+  if (networkMode == NetworkMode::BACKGROUND_ON || networkMode == NetworkMode::REMOTE_ON) {
+    const bool started = connected && backgroundtransfer::start(networkMode == NetworkMode::REMOTE_ON);
     if (!started) WiFi.mode(WIFI_OFF);
     state = WebServerActivityState::MODE_SELECTION;
     startActivityForResult(std::make_unique<NetworkModeSelectionActivity>(renderer, mappedInput, connected && !started),

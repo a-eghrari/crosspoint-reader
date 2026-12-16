@@ -10,6 +10,7 @@ enum class NetworkMode {
   CREATE_HOTSPOT,
   USB_DRIVE,
   OPDS_BROWSER,
+  REMOTE_ON,
   BACKGROUND_ON,
   BACKGROUND_OFF
 };
@@ -32,7 +33,7 @@ class NetworkModeSelectionActivity final : public UiListActivity {
  public:
   explicit NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool failed = false);
 
-  static constexpr int MAX_ITEM_COUNT = 4 + FREEINK_CAP_USB_MSC + FREEINK_DEVICE_X4;
+  static constexpr int MAX_ITEM_COUNT = 4 + FREEINK_CAP_USB_MSC + 2 * FREEINK_DEVICE_X4;
 
   void onModeSelected(NetworkMode mode);
   void onCancel();
@@ -52,6 +53,8 @@ class NetworkModeSelectionActivity final : public UiListActivity {
   int rowCount_ = 0;
 #if FREEINK_DEVICE_X4
   bool handleCustomInput() override;
+  bool linked = false;
+  char remoteAddress[128]{};
   char pairing[96]{};
 #endif
 };

@@ -11,6 +11,7 @@
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
 #include "network/BackgroundTransfer.h"
+#include "network/InkTransport.h"
 
 namespace fui = freeink::ui;
 
@@ -25,6 +26,7 @@ struct ModeRow {
 constexpr ModeRow MODE_ROWS[] = {
     {NetworkMode::JOIN_NETWORK, StrId::STR_JOIN_NETWORK, StrId::STR_JOIN_DESC, UIIcon::Wifi},
 #if FREEINK_DEVICE_X4
+    {NetworkMode::REMOTE_ON, StrId::STR_INK_ON, StrId::STR_INK_DESC, UIIcon::Wifi},
     {NetworkMode::BACKGROUND_ON, StrId::STR_PI_ENABLE, StrId::STR_PI_DESC, UIIcon::Wifi},
 #endif
     {NetworkMode::CONNECT_CALIBRE, StrId::STR_CALIBRE_WIRELESS, StrId::STR_CALIBRE_DESC, UIIcon::Library},
@@ -48,7 +50,8 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
   for (const ModeRow& row : MODE_ROWS) {
     if (row.mode == NetworkMode::OPDS_BROWSER && opdsOnHome) continue;
 #if FREEINK_DEVICE_X4
-    if (row.mode == NetworkMode::BACKGROUND_ON && !gpio.deviceIsX4()) continue;
+    const bool remote = row.mode == NetworkMode::REMOTE_ON;
+    if ((remote || row.mode == NetworkMode::BACKGROUND_ON) && !gpio.deviceIsX4()) continue;
 #endif
     fui::ListItem item;
     item.label = I18N.get(row.label);
@@ -57,16 +60,24 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
     item.actionValue = static_cast<int16_t>(rowCount_);
     rowModes_[rowCount_] = row.mode;
 #if FREEINK_DEVICE_X4
-    if (row.mode == NetworkMode::BACKGROUND_ON) {
-      if (backgroundtransfer::enabled()) {
+    if (remote && backgroundtransfer::InkTransport::serverUrl(remoteAddress, sizeof(remoteAddress))) {
+      item.subtitle = remoteAddress;
+    }
+    if (remote || row.mode == NetworkMode::BACKGROUND_ON) {
+      if (backgroundtransfer::enabled() && remote == backgroundtransfer::isRemote()) {
         char details[48]{};
         backgroundtransfer::describe(details, sizeof(details));
-        snprintf(pairing, sizeof(pairing), "%s: %s", tr(STR_PI_CODE), details);
-        item.label = tr(STR_PI_DISABLE);
-        item.subtitle = pairing;
+        if (remote) {
+          snprintf(pairing, sizeof(pairing), "%s  %s", details, tr(STR_INK_LINK));
+        } else {
+          snprintf(pairing, sizeof(pairing), "%s: %s", tr(STR_PI_CODE), details);
+        }
+        linked = remote && backgroundtransfer::linked();
+        item.label = remote ? tr(STR_INK_OFF) : tr(STR_PI_DISABLE);
+        item.subtitle = linked ? tr(STR_INK_LINKED) : pairing;
         rowModes_[rowCount_] = NetworkMode::BACKGROUND_OFF;
       } else if (failed) {
-        item.subtitle = tr(STR_PI_FAILED);
+        item.subtitle = remote ? tr(STR_INK_FAILED) : tr(STR_PI_FAILED);
       }
     }
 #endif
@@ -76,14 +87,20 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
 
 #if FREEINK_DEVICE_X4
 bool NetworkModeSelectionActivity::handleCustomInput() {
-  if (!pairing[0] || backgroundtransfer::enabled()) return false;
+  if (!pairing[0] || (backgroundtransfer::enabled() && linked == backgroundtransfer::linked())) return false;
   RenderLock lock;
   for (int i = 0; i < rowCount_; ++i) {
     if (rowModes_[i] != NetworkMode::BACKGROUND_OFF) continue;
-    rowItems_[i].label = tr(STR_PI_ENABLE);
-    rowItems_[i].subtitle = tr(STR_PI_FAILED);
-    rowModes_[i] = NetworkMode::BACKGROUND_ON;
-    pairing[0] = 0;
+    if (backgroundtransfer::enabled()) {
+      linked = backgroundtransfer::linked();
+      rowItems_[i].subtitle = linked ? tr(STR_INK_LINKED) : pairing;
+    } else {
+      const bool remote = MODE_ROWS[i].mode == NetworkMode::REMOTE_ON;
+      rowItems_[i].label = remote ? tr(STR_INK_ON) : tr(STR_PI_ENABLE);
+      rowItems_[i].subtitle = remote ? tr(STR_INK_FAILED) : tr(STR_PI_FAILED);
+      rowModes_[i] = MODE_ROWS[i].mode;
+      pairing[0] = 0;
+    }
     requestUpdate();
     return true;
   }

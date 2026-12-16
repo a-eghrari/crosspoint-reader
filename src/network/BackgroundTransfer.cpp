@@ -24,6 +24,7 @@
 #include <string_view>
 
 #include "CrossPointState.h"
+#include "InkTransport.h"
 #include "RecentBooksStore.h"
 #include "activities/ActivityManager.h"
 #include "util/BookCacheUtils.h"
@@ -78,6 +79,7 @@ bool mayChange(const char* name, char* scratch, size_t capacity) {
 enum class Phase { Hello, Challenge, Request, Listing, Accept, Body, Result };
 
 struct Session {
+  std::unique_ptr<InkTransport> remote;
   int listener = -1;
   int client = -1;
   Phase phase = Phase::Hello;
@@ -96,6 +98,7 @@ struct Session {
   uint8_t buf[BLOCK + TAG]{};
 
   ~Session() {
+    if (remote) remote->stop();
     reset();
     release(listener);
     memset(key, 0, sizeof(key));
@@ -110,12 +113,19 @@ struct Session {
     used = 0;
   }
 
-  bool init() {
+  bool init(bool outbound) {
     uint8_t secret[32];
     if (!deviceSecret(secret)) return false;
     memcpy(buf, secret, 32);
     memcpy(buf + 32, "xteink-pi", 9);
     if (wc_Sha256Hash(buf, 41, identity)) return false;
+    if (outbound) {
+      auto transport = makeUniqueNoThrow<InkTransport>();
+      if (!transport || !transport->start(secret, identity)) return false;
+      remote = std::move(transport);
+      memset(buf, 0, sizeof(buf));
+      return true;
+    }
     // Domain separate from /api/status, which hashes secret || plugin.
     memcpy(buf, "X4-inbox-v1", 11);
     memcpy(buf + 11, secret, 32);
@@ -154,6 +164,12 @@ struct Session {
     const uint32_t net = htonl(size);
     memcpy(buf + 1, &net, 4);
     if (next != Phase::Listing) memset(buf + 5, 0, NAME_BYTES);
+    if (remote) {
+      if (remote->rows >= InkTransport::PAGE) return false;
+      memcpy(remote->post + InkTransport::HEADER + remote->rows++ * REPLY, buf, REPLY);
+      phase = next;
+      return true;
+    }
     if (!sign('X', REPLY)) return false;
     memcpy(buf + REPLY, chain, TAG);
     phase = next;
@@ -176,8 +192,10 @@ struct Session {
   }
 
   bool request() {
-    if (!verify(COMMAND)) return false;
+    if (!remote && !verify(COMMAND)) return false;
     const char op = buf[0];
+    if (remote && op == '+') return phase == Phase::Listing && file ? nextEntry() : reply('E');
+    if (remote) reset();
     if (op == 'L' || op == 'C') {
       if (op == 'C' && !Storage.ensureDirectoryExists(ROOT)) return reply('E');
       file = Storage.open(ROOT);
@@ -235,7 +253,10 @@ struct Session {
   bool writeBlock(size_t n) {
     if (!verify(n) || file.write(buf, n) != n) return false;
     remaining -= n;
-    if (remaining) return true;
+    return remaining || commit();
+  }
+
+  bool commit() {
     if (!file.close() || Storage.exists(dest)) return reply('E');
     auto check = Storage.open(PART);
     if (!check || check.fileSize64() != total) return reply('E');
@@ -244,6 +265,43 @@ struct Session {
     staged = false;
     library::markLibraryIndexDirty();
     return reply('K');
+  }
+
+  void pollRemote() {
+    static_assert(COMMAND == InkTransport::COMMAND && REPLY == InkTransport::ROW);
+    using Event = InkTransport::Event;
+    auto& task = *remote;
+    const auto event = task.event.load();
+    if (event == Event::Idle) return;
+    task.rows = 0;
+    bool ok = true;
+    switch (event) {
+      case Event::Idle:
+        return;
+      case Event::Command:
+        memcpy(buf, task.data, COMMAND);
+        ok = request();
+        while (ok && phase == Phase::Listing && task.rows < InkTransport::PAGE) ok = nextEntry();
+        break;
+      case Event::Block:
+      case Event::Commit:
+        ok = phase == Phase::Accept && staged && task.length <= remaining &&
+             (!task.length || file.write(task.data, task.length) == task.length);
+        if (ok) {
+          remaining -= task.length;
+          ok = event == Event::Commit ? !remaining && commit() : reply('A', Phase::Accept);
+        }
+        break;
+      case Event::Reset:
+        reset();
+        break;
+    }
+    if (!ok) {
+      task.rows = 0;
+      reply('E');
+    }
+    if (phase == Phase::Result) reset();
+    task.event = Event::Idle;
   }
 
   // Perform one nonblocking socket operation. A short read or write resumes next tick.
@@ -295,10 +353,10 @@ std::unique_ptr<Session> session;
 std::atomic<bool> running{false};
 }  // namespace
 
-bool start() {
+bool start(bool outbound) {
   if (!gpio.deviceIsX4() || WiFi.status() != WL_CONNECTED || session) return false;
   auto candidate = makeUniqueNoThrow<Session>();
-  if (!candidate || !candidate->init() || HalMemory::getInternalHeap().freeBytes < 64 * 1024) return false;
+  if (!candidate || !candidate->init(outbound) || HalMemory::getInternalHeap().freeBytes < 64 * 1024) return false;
   session = std::move(candidate);
   running = true;
   WiFi.setSleep(true);
@@ -307,10 +365,16 @@ bool start() {
 }
 
 bool enabled() { return running.load(); }
-bool receiving() { return session && session->phase == Phase::Body; }
+bool receiving() { return session && (session->phase == Phase::Body || (session->remote && session->staged)); }
+bool isRemote() { return session && session->remote; }
+bool linked() { return isRemote() && session->remote->linked; }
 
 void describe(char* text, size_t capacity) {
   if (!session) return;
+  if (session->remote) {
+    snprintf(text, capacity, "%s", session->remote->code);
+    return;
+  }
   char code[25]{};
   for (size_t i = 0; i < sizeof(session->key); ++i) snprintf(code + i * 2, 3, "%02x", session->key[i]);
   snprintf(text, capacity, "%s  (%s)", code, WiFi.localIP().toString().c_str());
@@ -326,12 +390,17 @@ void stop() {
 
 void tick() {
   if (!session) return;
-  if (WiFi.status() != WL_CONNECTED || HalMemory::getInternalHeap().freeBytes < 50 * 1024) {
+  if (WiFi.status() != WL_CONNECTED || (session->remote && session->remote->done) ||
+      HalMemory::getInternalHeap().freeBytes < 50 * 1024) {
     stop();
     if (activityManager.isForegroundHomeShown()) activityManager.requestUpdate();
     return;
   }
   auto& s = *session;
+  if (s.remote) {
+    s.pollRemote();
+    return;
+  }
   if (s.client < 0) {
     s.client = accept(s.listener, nullptr, nullptr);
     if (s.client < 0) return;

@@ -151,7 +151,19 @@ The index is created automatically the first time the Library is opened, and it 
 
 ### 3.5 File Transfer Screen
 
-**Background transfers on X4 (personal build)**
+**Ink 2 remote sync on the standard X4 (personal build)**
+
+Use remote sync when the Pi and reader are on different networks. Update the Pi companion first. Open its dashboard through Tailscale Funnel, then open **Your reader → Remote sync**. A new shelf also offers **Set up remote sync**.
+
+1. In **Settings → Connectivity → OPDS Servers**, create one entry named exactly **Ink**. Copy the dashboard's HTTPS address ending in `.ts.net/opds`. Leave username and password blank. Keep any existing catalogue for browsing under another name. Only configure a Pi you control. The server you choose can change and remove managed books.
+2. Select **File Transfer → Turn on remote sync**. The X4 tries the last network and other visible saved networks. For a new network, select it and save the password. A captive portal may prevent connection.
+3. Enter the eight digits shown under **Turn off remote sync** on your Pi dashboard within five minutes. If the code expires, switch remote sync off and on. No local IP, MAC address, or local pairing is required. Leave the reader awake until the dashboard shows a completed check.
+4. Press **Back** and read. The X4 checks about every 30 seconds when idle. Transfers pause while EPUB chapters are built and retry automatically. New books go into `/Books`. Renames and removals of an open book wait until you close it. Old unverified removals stay paused. Review **Recently removed** on the Pi. EPUB position sync still uses the separate KoSync settings.
+5. Turn remote sync off on the X4 to save power. Sleep, Wi-Fi loss, low memory, restarting or switching network modes can also stop it. Turn it on again to reconnect. The saved link survives. To use the local receiver again, disconnect remote sync in the dashboard.
+
+Remote sync uses HTTPS with host verification and the ISRG Root X1 trust anchor. A wrong clock or a different certificate chain can prevent connection. Check the URL, system clock and Wi-Fi. If memory runs low, close the book and try from Home. Keep space for a temporary copy on the SD card. Transfers interrupted before completion restart on the next sync. The file limit is 512 MiB.
+
+**Local background transfers on X4 (personal build)**
 
 1. Pair your X4 with the Pi dashboard using **Join a Network** once. Exit the transfer screen.
 2. Choose **File Transfer → Turn on background transfers** and join the same trusted Wi-Fi as the Pi. The list reopens with an address and a private code under **Turn off background transfers**.
@@ -221,7 +233,7 @@ Books cannot be removed from your device through Calibre. Use the web interface 
 
 ### 3.6 Settings
 
-Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **Library**, and **Connectivity**. System contains language, keyboard layouts, hidden-file visibility, file-extension visibility, Clock (where available), firmware updates, and About. Library contains Use Book Metadata, Hide New Files in Recent, Clear Read Books from Recent List, Move Finished Books to Read Folder, and Refresh Library. Time to Sleep is under Display; Clear Reading Cache is under Reader. Connectivity contains Wi-Fi, Bluetooth Page Turner, CrossPoint Sync, OPDS, and the Plugins toggle. The options below describe these settings.
+Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **Library**, and **Connectivity**. System contains language, keyboard layouts, hidden-file visibility, file-extension visibility, Clock (where available), firmware updates, and About. Library contains Use Book Metadata, Hide New Files in Recent, Clear Read Books from Recent List, Move Finished Books to Read Folder, and Refresh Library. Time to Auto-Sleep is under Display; Clear Reading Cache is under Reader. Connectivity contains Wi-Fi, Bluetooth Page Turner, CrossPoint Sync, OPDS, and the Plugins toggle. The options below describe these settings.
 
 #### 3.6.1 Display
 
@@ -247,7 +259,7 @@ Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **L
   - "Contrast" - The image will be displayed as a black & white image without grayscale conversion
   - "Inverted" - The image will be inverted as in white & black and will be displayed without grayscale conversion
 
-- **Quick Resume on Timeout**: Whether to enable the "Quick Resume" sleep screen when the device goes to sleep due to inactivity (Display > Time to Sleep). This is useful for quickly resuming reading without waiting for the device to fully wake up and load the book. This overwrites the Sleep Screen Cover Mode when enabled.
+- **Quick Resume on Auto-Sleep**: Whether to enable the "Quick Resume" sleep screen when the device goes to sleep due to inactivity (Display > Time to Auto-Sleep). This is useful for quickly resuming reading without waiting for the device to fully wake up and load the book. This overwrites the Sleep Screen Cover Mode when enabled.
 
 - **Status Bar**: Configure the status bar displayed while reading:
   
@@ -368,7 +380,7 @@ Side buttons, and Taps and gestures where supported by the device. See the
 
 **About** shows hardware and firmware information. On EEGO Reader A4, it also shows the factory UID, matching the stock firmware. If the UID cannot be read, its value shows **Error.**
 
-- **Time to Sleep** (**Settings → Display**): Set the duration of inactivity before the device automatically goes to sleep; options are 1, 3, 5, 10 (default), 15 or 30 minutes.
+- **Time to Auto-Sleep** (**Settings → Display**): Set the duration of inactivity before the device automatically goes to sleep; options are 1, 3, 5, 10 (default), 15 or 30 minutes.
 
 - **Wi-Fi Networks**: Connect to Wi-Fi networks for file transfers and firmware updates.
 
@@ -386,6 +398,7 @@ Side buttons, and Taps and gestures where supported by the device. See the
 
 - **Check for Updates** in **Settings → System** checks the [personal fork's latest release](https://github.com/a-eghrari/crosspoint-reader/releases/latest) over Wi-Fi. This build only offers updates from that fork. Official fixes need to be included in a new fork release. Branch pushes and Actions downloads do not appear here.
   - Wi-Fi updates require an installed Ink release. To switch from any other X4 build, copy the fork's X3/X4 `.bin` to the SD card and select it under **Settings → System → SD Card Firmware Update** once. The BOOX Picco still requires USB.
+  - On the EEGO A4, installation progress updates in roughly 10% steps. The screen may flash once when the result appears.
   - In `2.1.0-ink.1`, the first part is the CrossPoint source version. It can refer to code still in development. The last number counts personal releases. Only a higher Ink number triggers an update. For example, `2.1.0-ink.2` can update Ink 1, and `2.2.0-ink.3` can update Ink 2. Plain CrossPoint tags are ignored.
   - To bring in official changes, merge the stable upstream tag into the personal branch and review the changes. Keep `[crosspoint] version` from upstream. For every personal release increase `[ink] revision` in `platformio.ini`, even after a merge. Build and test `gh_release`. Publish the matching tag as a public GitHub release marked Latest, with the prerelease box clear. For example, tag `2.1.0-ink.2` needs the unzipped asset `crosspoint-2.1.0-ink.2-x3-x4.bin`. Attach the license notices and checksum with the firmware.
 

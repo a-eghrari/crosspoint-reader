@@ -61,6 +61,7 @@
 #include "clippings/ClippingsManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/BackgroundTransfer.h"
 #include "sync/SyncEngine.h"
 #include "util/BookmarkUtil.h"
 #include "util/ButtonNavigator.h"
@@ -251,6 +252,7 @@ EpubReaderActivity::~EpubReaderActivity() {
   if (footnoteDepth > 0 && epub) saveLinkStack();
 
   section.reset();
+  backgroundtransfer::resumeAfterChapter();
   CLIPPINGS.unload();
 #if CROSSPOINT_VECTOR_FONTS
   bookFontSystem.close();  // holds a reference to epub
@@ -419,12 +421,12 @@ bool EpubReaderActivity::makeRoomForChapterBuild() {
       radioReleasedForBuild = bleturner::beforeChapterBuild() != bleturner::BuildRelease::NotHeld;
     }
     asked = true;
-    return chapterBuildMayRun(bleturner::status());
+    return backgroundtransfer::pauseForChapter() && chapterBuildMayRun(bleturner::status());
   };
   const auto nowMs = [] { return static_cast<uint32_t>(millis()); };
   const auto nap = [](const uint32_t ms) { delay(ms); };
   if (waitForBuildRoom(roomMade, nowMs, nap, BUILD_ROOM_WAIT_MS, BUILD_ROOM_STEP_MS)) return true;
-  LOG_ERR("ERS", "Bluetooth radio still holds the heap after %u ms; chapter build refused",
+  LOG_ERR("ERS", "Network or Bluetooth still holds the heap after %u ms; chapter build refused",
           static_cast<unsigned>(BUILD_ROOM_WAIT_MS));
   return false;
 }
@@ -802,6 +804,7 @@ void EpubReaderActivity::loop() {
   // The remote linked, or failed to, after the status bar showed its note: paint the page again.
   {
     RenderLock lock(RenderLock::Mode::Try);
+    if (lock.ownsLock() && !(section && section->isBuilding())) backgroundtransfer::resumeAfterChapter();
     if (lock.ownsLock() && linkNoteTitle.repaint(bleturner::linkNote())) requestUpdate();
   }
 
@@ -819,7 +822,7 @@ void EpubReaderActivity::loop() {
     // Never next to the radio: once the reader reaches the watermark, the build starts in
     // renderBook(), which stops the radio first.
     if (lock.ownsLock() && section && !section->isBuilding() && section->isPartial() && buildViewportWidth > 0 &&
-        !partialRebuildStartFailed && !bleturner::holdsHeap() &&
+        !partialRebuildStartFailed && !bleturner::holdsHeap() && !backgroundtransfer::enabled() &&
         section->currentPage + PARTIAL_REBUILD_START_MARGIN >= static_cast<int>(section->pageCount)) {
       const ReaderRenderSpec buildSpec = SETTINGS.readerRenderSpec(buildViewportWidth, buildViewportHeight);
       if (!section->startBuild(buildSpec)) {
