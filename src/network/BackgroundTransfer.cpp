@@ -41,6 +41,7 @@ constexpr size_t REPLY = 5 + NAME_BYTES;
 constexpr uint32_t IDLE_MS = 20000;
 constexpr uint32_t AUTH_MS = 5000;
 constexpr uint32_t MAX_BYTES = 512UL * 1024 * 1024;
+InkFailure failure;  // Main loop only, survives session teardown.
 
 bool nonblocking(int fd) { return fcntl(fd, F_SETFL, O_NONBLOCK) == 0; }
 
@@ -115,15 +116,29 @@ struct Session {
 
   bool init(bool outbound) {
     uint8_t secret[32];
-    if (!deviceSecret(secret)) return false;
+    if (!deviceSecret(secret)) {
+      failure.record(InkFailure::Identity);
+      return false;
+    }
     memcpy(buf, secret, 32);
     memcpy(buf + 32, "xteink-pi", 9);
-    if (wc_Sha256Hash(buf, 41, identity)) return false;
+    if (wc_Sha256Hash(buf, 41, identity)) {
+      failure.record(InkFailure::Key);
+      return false;
+    }
     if (outbound) {
-      auto transport = makeUniqueNoThrow<InkTransport>();
-      if (!transport || !transport->start(secret, identity)) return false;
-      remote = std::move(transport);
+      static_assert(BLOCK == InkTransport::BLOCK);
       memset(buf, 0, sizeof(buf));
+      auto transport = makeUniqueNoThrow<InkTransport>();
+      if (!transport) {
+        failure.record(InkFailure::Memory);
+        return false;
+      }
+      if (!transport->start(secret, identity, buf)) {
+        failure = transport->failure;
+        return false;
+      }
+      remote = std::move(transport);
       return true;
     }
     // Domain separate from /api/status, which hashes secret || plugin.
@@ -279,14 +294,13 @@ struct Session {
       case Event::Idle:
         return;
       case Event::Command:
-        memcpy(buf, task.data, COMMAND);
         ok = request();
         while (ok && phase == Phase::Listing && task.rows < InkTransport::PAGE) ok = nextEntry();
         break;
       case Event::Block:
       case Event::Commit:
         ok = phase == Phase::Accept && staged && task.length <= remaining &&
-             (!task.length || file.write(task.data, task.length) == task.length);
+             (!task.length || file.write(buf, task.length) == task.length);
         if (ok) {
           remaining -= task.length;
           ok = event == Event::Commit ? !remaining && commit() : reply('A', Phase::Accept);
@@ -353,10 +367,22 @@ std::unique_ptr<Session> session;
 std::atomic<bool> running{false};
 }  // namespace
 
+InkFailure lastFailure() { return failure; }
+
 bool start(bool outbound) {
-  if (!gpio.deviceIsX4() || WiFi.status() != WL_CONNECTED || session) return false;
+  failure = {};
+  if (!gpio.deviceIsX4() || session) return false;
+  if (WiFi.status() != WL_CONNECTED) {
+    failure.record(InkFailure::Wifi);
+    return false;
+  }
   auto candidate = makeUniqueNoThrow<Session>();
-  if (!candidate || !candidate->init(outbound) || HalMemory::getInternalHeap().freeBytes < 64 * 1024) return false;
+  if (!candidate) {
+    failure.record(InkFailure::Memory);
+    return false;
+  }
+  if (!candidate->init(outbound)) return false;
+  if (!outbound && HalMemory::getInternalHeap().freeBytes < 64 * 1024) return false;
   session = std::move(candidate);
   running = true;
   WiFi.setSleep(true);
@@ -390,8 +416,14 @@ void stop() {
 
 void tick() {
   if (!session) return;
-  if (WiFi.status() != WL_CONNECTED || (session->remote && session->remote->done) ||
-      HalMemory::getInternalHeap().freeBytes < 50 * 1024) {
+  if (WiFi.status() != WL_CONNECTED) {
+    failure.record(InkFailure::Wifi);
+  } else if (session->remote && session->remote->done) {
+    failure = session->remote->failure;
+  } else if (HalMemory::getInternalHeap().freeBytes < InkTransport::RESERVE) {
+    failure.record(InkFailure::Memory);
+  }
+  if (failure.reason != InkFailure::None) {
     stop();
     if (activityManager.isForegroundHomeShown()) activityManager.requestUpdate();
     return;

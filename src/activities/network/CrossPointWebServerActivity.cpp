@@ -236,6 +236,11 @@ void CrossPointWebServerActivity::onWifiSelectionComplete(const bool connected) 
   LOG_DBG("WEBACT", "WifiSelectionActivity completed, connected=%d", connected);
 
   if (networkMode == NetworkMode::BACKGROUND_ON || networkMode == NetworkMode::REMOTE_ON) {
+    if (connected && networkMode == NetworkMode::REMOTE_ON) {
+      // The Wi-Fi screens can repopulate the caches released on entry.
+      RenderLock lock;
+      if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
+    }
     const bool started = connected && backgroundtransfer::start(networkMode == NetworkMode::REMOTE_ON);
     if (!started) WiFi.mode(WIFI_OFF);
     state = WebServerActivityState::MODE_SELECTION;

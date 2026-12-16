@@ -5,6 +5,17 @@
 #include <cstdint>
 
 namespace backgroundtransfer {
+struct InkFailure {
+  enum Reason { None, Wifi, Server, Identity, Key, Memory, Task, Expired, Revoked };
+  Reason reason = None;
+  unsigned freeKiB = 0;
+  unsigned blockKiB = 0;
+
+  void record(Reason cause);
+};
+
+InkFailure lastFailure();
+
 // At Idle the HTTPS worker owns the buffers. A published event transfers
 // ownership to the main loop until it returns to Idle.
 struct InkTransport {
@@ -12,7 +23,10 @@ struct InkTransport {
   static constexpr size_t HEADER = 88;
   static constexpr size_t ROW = 133;
   static constexpr size_t COMMAND = 261;
-  static constexpr size_t PAGE = 12;
+  static constexpr size_t PAGE = 6;
+  static constexpr size_t BLOCK = 2048;
+  static constexpr size_t RESERVE = 50 * 1024;
+  InkFailure failure;
   std::atomic<Event> event{Event::Idle};
   std::atomic<bool> cancel{false};
   std::atomic<bool> done{false};
@@ -21,12 +35,13 @@ struct InkTransport {
   char code[9]{};
   uint8_t post[HEADER + PAGE * ROW]{};
   uint8_t prefix[16 + COMMAND]{};
-  uint8_t data[2048]{};
+  // Borrow the session's block until stop() joins the worker.
+  uint8_t* data = nullptr;
   size_t length = 0;
   size_t rows = 0;
 
   static bool serverUrl(char* output, size_t capacity);
-  bool start(const uint8_t* secret, const uint8_t* identity);
+  bool start(const uint8_t* secret, const uint8_t* identity, uint8_t* block);
   void stop();
   bool publish(Event next);
   bool poll();

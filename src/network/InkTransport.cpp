@@ -21,6 +21,9 @@
 namespace backgroundtransfer {
 namespace {
 constexpr size_t STACK = 12288;
+// Reserve room for reading plus a TLS record and connection state.
+constexpr size_t POLL_FREE = InkTransport::RESERVE + 20 * 1024;
+constexpr size_t POLL_BLOCK = 20 * 1024;
 constexpr size_t TICKET = 16;
 constexpr size_t PREFIX = TICKET + InkTransport::COMMAND;
 std::atomic<bool> chapterPending{false};
@@ -61,23 +64,48 @@ bool InkTransport::serverUrl(char* output, size_t capacity) {
   return found;
 }
 
-bool InkTransport::start(const uint8_t* secret, const uint8_t* identity) {
-  if (!serverUrl(url, sizeof(url) - 2)) return false;
+void InkFailure::record(Reason cause) {
+  const auto heap = HalMemory::getInternalHeap();
+  reason = cause;
+  freeKiB = heap.freeBytes / 1024;
+  blockKiB = heap.largestBlockBytes / 1024;
+  LOG_INF("INK", "Stopped %u, free %u KiB, block %u KiB", static_cast<unsigned>(cause), freeKiB, blockKiB);
+}
+
+bool InkTransport::start(const uint8_t* secret, const uint8_t* identity, uint8_t* block) {
+  data = block;
+  if (!serverUrl(url, sizeof(url) - 2)) {
+    failure.record(InkFailure::Server);
+    return false;
+  }
   memcpy(url + strlen(url) - 5, "/ink/v2", 8);
   // The local receiver key and OPDS credentials never travel on this connection.
   Hmac mac{};
-  if (wc_HmacInit(&mac, nullptr, INVALID_DEVID)) return false;
+  if (wc_HmacInit(&mac, nullptr, INVALID_DEVID)) {
+    failure.record(InkFailure::Key);
+    return false;
+  }
   const bool ok = !wc_HmacSetKey(&mac, WC_SHA256, secret, 32) &&
                   !wc_HmacUpdate(&mac, reinterpret_cast<const uint8_t*>(url), strlen(url)) &&
                   !wc_HmacFinal(&mac, post + 32);
   wc_HmacFree(&mac);
-  if (!ok) return false;
+  if (!ok) {
+    failure.record(InkFailure::Key);
+    return false;
+  }
   memcpy(post, identity, 32);
   snprintf(code, sizeof(code), "%08u", static_cast<unsigned>(esp_random() % 100000000));
   memcpy(post + 64, code, 8);
   const auto heap = HalMemory::getInternalHeap();
-  if (heap.freeBytes < STACK + 96 * 1024 || heap.largestBlockBytes < 24 * 1024) return false;
-  return xTaskCreate(worker, "InkHTTPS", STACK, this, 1, nullptr) == pdPASS;
+  if (heap.freeBytes < STACK + POLL_FREE || heap.largestBlockBytes < POLL_BLOCK) {
+    failure.record(InkFailure::Memory);
+    return false;
+  }
+  if (xTaskCreate(worker, "InkHTTPS", STACK, this, 1, nullptr) != pdPASS) {
+    failure.record(InkFailure::Task);
+    return false;
+  }
+  return true;
 }
 
 void InkTransport::stop() {
@@ -102,11 +130,22 @@ bool InkTransport::poll() {
   http.setCACert(INK_ROOT);
   http.setTimeout(3500);
   const auto abort = [this]() {
-    return cancel || chapterPending || HalMemory::getInternalHeap().freeBytes < 50 * 1024;
+    if (cancel || chapterPending) return true;
+    if (HalMemory::getInternalHeap().freeBytes >= RESERVE) return false;
+    failure.record(InkFailure::Memory);
+    return true;
   };
   while (!cancel && !chapterPending) {
-    const auto heap = HalMemory::getInternalHeap();
-    if (heap.freeBytes < 70 * 1024 || heap.largestBlockBytes < 18 * 1024) return false;
+    auto heap = HalMemory::getInternalHeap();
+    if (heap.freeBytes < POLL_FREE || heap.largestBlockBytes < POLL_BLOCK) {
+      // Release a retained TLS session before testing room for a fresh one.
+      http.end();
+      heap = HalMemory::getInternalHeap();
+    }
+    if (heap.freeBytes < POLL_FREE || heap.largestBlockBytes < POLL_BLOCK) {
+      failure.record(InkFailure::Memory);
+      return false;
+    }
     if (!http.begin(url)) return false;
     size_t received = 0;
     size_t buffered = 0;
@@ -134,12 +173,12 @@ bool InkTransport::poll() {
       }
       while (count) {
         if (prefix[TICKET] != 'U') return false;
-        const size_t take = std::min(sizeof(data) - buffered, count);
+        const size_t take = std::min(BLOCK - buffered, count);
         memcpy(data + buffered, bytes, take);
         bytes += take;
         count -= take;
         buffered += take;
-        if (buffered == sizeof(data)) {
+        if (buffered == BLOCK) {
           length = buffered;
           if (!accept(Event::Block)) return false;
           buffered = 0;
@@ -153,7 +192,8 @@ bool InkTransport::poll() {
       linked = true;
     } else if (status == 202 && linked) {
       // The dashboard revoked this link. A fresh start generates a new code.
-      cancel = true;
+      failure.record(InkFailure::Revoked);
+      return false;
     }
     if (cancel || chapterPending) return false;
     if (rejected) {
@@ -183,16 +223,23 @@ void InkTransport::run() {
     while (chapterPending && !cancel) delay(30);
     if (cancel) return;
     const auto heap = HalMemory::getInternalHeap();
-    if (heap.freeBytes < 96 * 1024 || heap.largestBlockBytes < 20 * 1024) return;
+    if (heap.freeBytes < POLL_FREE || heap.largestBlockBytes < POLL_BLOCK) {
+      failure.record(InkFailure::Memory);
+      return;
+    }
     rows = 0;
     memset(post + 72, 0, TICKET);
     if (millis() - started >= 300000) {
-      if (!linked) return;
+      if (!linked) {
+        failure.record(InkFailure::Expired);
+        return;
+      }
       memset(post + 64, 0, 8);
     }
     tlsActive = true;
     const bool complete = !chapterPending && poll();
     tlsActive = false;
+    if (failure.reason != InkFailure::None) return;
     // A published block still belongs to the main loop, even on interruption.
     while (event != Event::Idle && !cancel) delay(1);
     if (!publish(Event::Reset)) return;

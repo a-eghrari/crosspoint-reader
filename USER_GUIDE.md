@@ -153,6 +153,8 @@ The index is created automatically the first time the Library is opened, and it 
 
 **Ink 2 remote sync on the standard X4 (personal build)**
 
+Ink 3 uses the same Pi service, OPDS entry and pairing. If remote sync stops, read the message under **Turn on remote sync**. For a memory warning, note the free memory and largest block, restart the reader, and try again from Home before opening a book. Keep your pairing and SD card intact.
+
 Use remote sync when the Pi and reader are on different networks. Update the Pi companion first. Open its dashboard through Tailscale Funnel, then open **Your reader → Remote sync**. A new shelf also offers **Set up remote sync**.
 
 1. In **Settings → Connectivity → OPDS Servers**, create one entry named exactly **Ink**. Copy the dashboard's HTTPS address ending in `.ts.net/opds`. Leave username and password blank. Keep any existing catalogue for browsing under another name. Only configure a Pi you control. The server you choose can change and remove managed books.

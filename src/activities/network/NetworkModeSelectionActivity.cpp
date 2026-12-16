@@ -37,6 +37,34 @@ constexpr ModeRow MODE_ROWS[] = {
 #endif
 };
 static_assert(sizeof(MODE_ROWS) / sizeof(MODE_ROWS[0]) == NetworkModeSelectionActivity::MAX_ITEM_COUNT);
+
+#if FREEINK_DEVICE_X4
+const char* remoteError(char* text, size_t capacity) {
+  using backgroundtransfer::InkFailure;
+  const auto error = backgroundtransfer::lastFailure();
+  switch (error.reason) {
+    case InkFailure::Wifi:
+      return tr(STR_INK_WIFI);
+    case InkFailure::Server:
+      return tr(STR_INK_SERVER);
+    case InkFailure::Identity:
+      return tr(STR_INK_IDENTITY);
+    case InkFailure::Key:
+      return tr(STR_INK_KEY);
+    case InkFailure::Memory:
+    case InkFailure::Task:
+      snprintf(text, capacity, error.reason == InkFailure::Task ? tr(STR_INK_TASK) : tr(STR_INK_MEMORY), error.freeKiB,
+               error.blockKiB);
+      return text;
+    case InkFailure::Expired:
+      return tr(STR_INK_EXPIRED);
+    case InkFailure::Revoked:
+      return tr(STR_INK_REVOKED);
+    default:
+      return tr(STR_INK_FAILED);
+  }
+}
+#endif
 }  // namespace
 
 NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -77,7 +105,7 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
         item.subtitle = linked ? tr(STR_INK_LINKED) : pairing;
         rowModes_[rowCount_] = NetworkMode::BACKGROUND_OFF;
       } else if (failed == row.mode) {
-        item.subtitle = remote ? tr(STR_INK_FAILED) : tr(STR_PI_FAILED);
+        item.subtitle = remote ? remoteError(remoteAddress, sizeof(remoteAddress)) : tr(STR_PI_FAILED);
       }
     }
 #endif
@@ -97,7 +125,7 @@ bool NetworkModeSelectionActivity::handleCustomInput() {
     } else {
       const bool remote = MODE_ROWS[i].mode == NetworkMode::REMOTE_ON;
       rowItems_[i].label = remote ? tr(STR_INK_ON) : tr(STR_PI_ENABLE);
-      rowItems_[i].subtitle = remote ? tr(STR_INK_FAILED) : tr(STR_PI_FAILED);
+      rowItems_[i].subtitle = remote ? remoteError(remoteAddress, sizeof(remoteAddress)) : tr(STR_PI_FAILED);
       rowModes_[i] = MODE_ROWS[i].mode;
       pairing[0] = 0;
     }
