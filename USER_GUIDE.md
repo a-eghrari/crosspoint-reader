@@ -151,9 +151,11 @@ The index is created automatically the first time the Library is opened, and it 
 
 ### 3.5 File Transfer Screen
 
-**Ink 3 remote sync on the standard X4 (personal build)**
+**Ink 4 remote sync on the standard X4 (personal build)**
 
-Ink 3 uses the same Pi service, OPDS entry and pairing as Ink 2. Keep File Transfer open while starting sync. If startup fails, read the message under **Turn on remote sync** before leaving the screen. Reopening the menu clears the message. For a memory warning, note the free memory and largest block, restart the reader, and try again from Home before opening a book. Keep your pairing and SD card intact.
+Ink 4 keeps your existing Pi service, OPDS entry and pairing. **Turn on remote sync** tries background sync first. If there is too little memory to start it, the X4 switches to **Sync now**. You can also choose **File Transfer → Sync now** directly.
+
+Stay on the Sync now screen. If a code appears, enter it under **Remote sync** on the Pi within five minutes. Already paired readers can skip this step. The screen stays still during transfers. Check **Activity** on the Pi for progress or pending changes. The X4 runs one pass for books, renames and removals, then turns Wi-Fi off. Press Back to leave or cancel. Start another pass for later changes. If memory is still too low, note the numbers before leaving the screen and try Sync now from Home after restarting.
 
 Use remote sync when the Pi and reader are on different networks. Update the Pi companion first. Open its dashboard through Tailscale Funnel, then open **Your reader → Remote sync**. A new shelf also offers **Set up remote sync**.
 

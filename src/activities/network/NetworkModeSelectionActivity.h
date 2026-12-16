@@ -12,6 +12,7 @@ enum class NetworkMode {
   CREATE_HOTSPOT,
   USB_DRIVE,
   OPDS_BROWSER,
+  SYNC_NOW,
   REMOTE_ON,
   BACKGROUND_ON,
   BACKGROUND_OFF
@@ -36,7 +37,7 @@ class NetworkModeSelectionActivity final : public UiListActivity {
   explicit NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                         std::optional<NetworkMode> failed = std::nullopt);
 
-  static constexpr int MAX_ITEM_COUNT = 4 + FREEINK_CAP_USB_MSC + 2 * FREEINK_DEVICE_X4;
+  static constexpr int MAX_ITEM_COUNT = 4 + FREEINK_CAP_USB_MSC + 3 * FREEINK_DEVICE_X4;
 
   void onModeSelected(NetworkMode mode);
   void onCancel();

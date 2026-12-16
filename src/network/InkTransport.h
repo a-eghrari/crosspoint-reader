@@ -16,6 +16,21 @@ struct InkFailure {
 
 InkFailure lastFailure();
 
+// Owned by the File Transfer screen. Only the code survives between requests.
+struct InkOnce {
+  enum Result { Connecting, Waiting, Finished, Failed, Cancelled, Timeout };
+  Result result = Connecting;
+  char code[9]{};
+  uint32_t started = 0;
+  bool (*back)(void*) = nullptr;
+  void* context = nullptr;
+  bool interrupted();
+  void step();
+};
+
+bool needsSyncNow();
+void dispatchSyncNow(void* receiver);
+
 // At Idle the HTTPS worker owns the buffers. A published event transfers
 // ownership to the main loop until it returns to Idle.
 struct InkTransport {
@@ -27,6 +42,8 @@ struct InkTransport {
   static constexpr size_t BLOCK = 2048;
   static constexpr size_t RESERVE = 50 * 1024;
   InkFailure failure;
+  InkOnce* once = nullptr;
+  void* receiver = nullptr;
   std::atomic<Event> event{Event::Idle};
   std::atomic<bool> cancel{false};
   std::atomic<bool> done{false};

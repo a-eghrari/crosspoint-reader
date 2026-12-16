@@ -7,9 +7,11 @@
 #include "NetworkModeSelectionActivity.h"
 #include "activities/Activity.h"
 #include "network/CrossPointWebServer.h"
+#include "network/InkTransport.h"
 
 // Web server activity states
 enum class WebServerActivityState {
+  SYNC_NOW,
   MODE_SELECTION,  // Choosing between Join Network and Create Hotspot
   WIFI_SELECTION,  // WiFi selection subactivity is active (for Join Network mode)
   AP_STARTING,     // Starting Access Point mode
@@ -58,6 +60,12 @@ class CrossPointWebServerActivity final : public Activity {
 
   // Cached signal-strength bracket (0..4) for the WiFi indicator.
   int lastWifiBars = 0;
+#if FREEINK_DEVICE_X4
+  backgroundtransfer::InkOnce once;
+  uint32_t lastPoll = 0;
+  void syncOnce();
+  void renderSyncNow() const;
+#endif
 
   void renderServerRunning() const;
   void renderWifiIndicator(int subHeaderTop) const;

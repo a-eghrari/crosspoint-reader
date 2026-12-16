@@ -114,6 +114,10 @@ void CrossPointWebServerActivity::onExit() {
 
   LOG_DBG("WEBACT", "Free heap at onExit start: %d bytes", ESP.getFreeHeap());
 
+  if (state == WebServerActivityState::SYNC_NOW) {
+    WiFi.mode(WIFI_OFF);
+    return;
+  }
   state = WebServerActivityState::SHUTTING_DOWN;
   if (backgroundtransfer::enabled()) return;
   webServer.reset();
@@ -208,7 +212,8 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
     return;
   }
 
-  if (mode == NetworkMode::JOIN_NETWORK || mode == NetworkMode::BACKGROUND_ON || mode == NetworkMode::REMOTE_ON) {
+  if (mode == NetworkMode::JOIN_NETWORK || mode == NetworkMode::BACKGROUND_ON || mode == NetworkMode::REMOTE_ON ||
+      mode == NetworkMode::SYNC_NOW) {
     // STA mode - launch WiFi selection
     LOG_DBG("WEBACT", "Turning on WiFi (STA mode)...");
     WiFi.mode(WIFI_STA);
@@ -235,13 +240,31 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
 void CrossPointWebServerActivity::onWifiSelectionComplete(const bool connected) {
   LOG_DBG("WEBACT", "WifiSelectionActivity completed, connected=%d", connected);
 
-  if (networkMode == NetworkMode::BACKGROUND_ON || networkMode == NetworkMode::REMOTE_ON) {
-    if (connected && networkMode == NetworkMode::REMOTE_ON) {
+  if (networkMode == NetworkMode::BACKGROUND_ON || networkMode == NetworkMode::REMOTE_ON ||
+      networkMode == NetworkMode::SYNC_NOW) {
+    if (connected && networkMode != NetworkMode::BACKGROUND_ON) {
       // The Wi-Fi screens can repopulate the caches released on entry.
       RenderLock lock;
       if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
     }
-    const bool started = connected && backgroundtransfer::start(networkMode == NetworkMode::REMOTE_ON);
+    const bool started = connected && networkMode != NetworkMode::SYNC_NOW &&
+                         backgroundtransfer::start(networkMode == NetworkMode::REMOTE_ON);
+#if FREEINK_DEVICE_X4
+    if (connected && (networkMode == NetworkMode::SYNC_NOW ||
+                      (networkMode == NetworkMode::REMOTE_ON && !started && backgroundtransfer::needsSyncNow()))) {
+      state = WebServerActivityState::SYNC_NOW;
+      once = {};
+      once.started = millis();
+      once.context = this;
+      once.back = [](void* context) {
+        auto& input = static_cast<CrossPointWebServerActivity*>(context)->mappedInput;
+        input.update(true);
+        return input.isPressed(MappedInputManager::Button::Back) || input.wasHomeGesture();
+      };
+      requestUpdateAndWait();
+      return;
+    }
+#endif
     if (!started) WiFi.mode(WIFI_OFF);
     state = WebServerActivityState::MODE_SELECTION;
     const auto failed = connected && !started ? std::optional{networkMode} : std::nullopt;
@@ -374,7 +397,81 @@ void CrossPointWebServerActivity::startWebServer() {
   }
 }
 
+#if FREEINK_DEVICE_X4
+void CrossPointWebServerActivity::syncOnce() {
+  using backgroundtransfer::InkOnce;
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasHomeGesture()) {
+    onGoHome();
+    return;
+  }
+  const bool waiting = once.result == InkOnce::Waiting;
+  if (once.result != InkOnce::Connecting && !waiting) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) onGoHome();
+    return;
+  }
+  if (waiting && millis() - lastPoll < 5000) return;
+  {
+    RenderLock lock;
+    if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
+    GfxRenderer::FrameBufferLoan loan(renderer);
+    once.step();
+  }
+  lastPoll = millis();
+  if (once.result != InkOnce::Waiting) WiFi.mode(WIFI_OFF);
+  if (!waiting || once.result != InkOnce::Waiting) requestUpdateAndWait();
+}
+
+void CrossPointWebServerActivity::renderSyncNow() const {
+  using backgroundtransfer::InkOnce;
+  const auto top = renderer.getScreenHeight() / 2;
+  const auto line = renderer.getLineHeight(UI_10_FONT_ID);
+  const auto error = backgroundtransfer::lastFailure();
+  const char* message = tr(STR_CONNECTING);
+  char detail[96]{};
+  switch (once.result) {
+    case InkOnce::Waiting:
+      message = tr(STR_INK_LINK);
+      break;
+    case InkOnce::Finished:
+      message = tr(STR_INK_CHECKED);
+      break;
+    case InkOnce::Timeout:
+      message = tr(STR_INK_EXPIRED);
+      break;
+    case InkOnce::Cancelled:
+      message = tr(STR_INK_CANCELLED);
+      break;
+    case InkOnce::Failed:
+      message = tr(STR_INK_ONCE_FAILED);
+      if (error.reason == backgroundtransfer::InkFailure::Memory) {
+        snprintf(detail, sizeof(detail), tr(STR_INK_MEMORY), error.freeKiB, error.blockKiB);
+        message = detail;
+      }
+      if (error.reason == backgroundtransfer::InkFailure::Server) message = tr(STR_INK_SERVER);
+      if (error.reason == backgroundtransfer::InkFailure::Wifi) message = tr(STR_INK_WIFI);
+      break;
+    default:
+      break;
+  }
+  renderer.clearScreen();
+  renderer.drawCenteredText(UI_10_FONT_ID, top - 3 * line, tr(STR_INK_NOW), true, EpdFontFamily::BOLD);
+  if (once.result == InkOnce::Waiting) {
+    renderer.drawCenteredText(UI_10_FONT_ID, top - line, once.code, true, EpdFontFamily::BOLD);
+  }
+  renderer.drawCenteredText(UI_10_FONT_ID, top + line, message);
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  renderer.displayBuffer();
+}
+#endif
+
 void CrossPointWebServerActivity::loop() {
+#if FREEINK_DEVICE_X4
+  if (state == WebServerActivityState::SYNC_NOW) {
+    syncOnce();
+    return;
+  }
+#endif
   // Handle different states
   if (state == WebServerActivityState::SERVER_RUNNING) {
     // Handle DNS requests for captive portal (AP mode only)
@@ -477,6 +574,12 @@ void CrossPointWebServerActivity::loop() {
 }
 
 void CrossPointWebServerActivity::render(RenderLock&&) {
+#if FREEINK_DEVICE_X4
+  if (state == WebServerActivityState::SYNC_NOW) {
+    renderSyncNow();
+    return;
+  }
+#endif
   // Only render our own UI when server is running
   // Subactivities handle their own rendering
   if (state == WebServerActivityState::SERVER_RUNNING || state == WebServerActivityState::AP_STARTING) {

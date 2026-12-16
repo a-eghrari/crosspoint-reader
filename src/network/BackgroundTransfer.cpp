@@ -1,6 +1,7 @@
 #include "BackgroundTransfer.h"
 
 #if FREEINK_DEVICE_X4
+#include <BuildScratch.h>
 #include <DeviceSecret.h>
 #include <FsHelpers.h>
 #include <HalGPIO.h>
@@ -21,6 +22,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <string_view>
 
 #include "CrossPointState.h"
@@ -80,7 +83,8 @@ bool mayChange(const char* name, char* scratch, size_t capacity) {
 enum class Phase { Hello, Challenge, Request, Listing, Accept, Body, Result };
 
 struct Session {
-  std::unique_ptr<InkTransport> remote;
+  std::unique_ptr<InkTransport> worker;
+  InkTransport* remote = nullptr;
   int listener = -1;
   int client = -1;
   Phase phase = Phase::Hello;
@@ -99,7 +103,7 @@ struct Session {
   uint8_t buf[BLOCK + TAG]{};
 
   ~Session() {
-    if (remote) remote->stop();
+    if (worker) worker->stop();
     reset();
     release(listener);
     memset(key, 0, sizeof(key));
@@ -129,16 +133,24 @@ struct Session {
     if (outbound) {
       static_assert(BLOCK == InkTransport::BLOCK);
       memset(buf, 0, sizeof(buf));
-      auto transport = makeUniqueNoThrow<InkTransport>();
-      if (!transport) {
-        failure.record(InkFailure::Memory);
+      if (!remote) {
+        auto transport = makeUniqueNoThrow<InkTransport>();
+        if (!transport) {
+          failure.record(InkFailure::Memory);
+          return false;
+        }
+        if (!transport->start(secret, identity, buf)) {
+          failure = transport->failure;
+          return false;
+        }
+        worker = std::move(transport);
+        remote = worker.get();
+        return true;
+      }
+      if (!remote->start(secret, identity, buf)) {
+        failure = remote->failure;
         return false;
       }
-      if (!transport->start(secret, identity, buf)) {
-        failure = transport->failure;
-        return false;
-      }
-      remote = std::move(transport);
       return true;
     }
     // Domain separate from /api/status, which hashes secret || plugin.
@@ -240,7 +252,9 @@ struct Session {
     }
 
     if (op != 'D' && op != 'R') return reply('E');
-    if (!mayChange(name, reinterpret_cast<char*>(buf + COMMAND), sizeof(buf) - COMMAND)) return reply('B');
+    // File Transfer replaces the reader, so no book is open during a foreground pass.
+    if (!(remote && remote->once) && !mayChange(name, reinterpret_cast<char*>(buf + COMMAND), sizeof(buf) - COMMAND))
+      return reply('B');
     {
       auto source = Storage.open(dest);
       char actual[NAME_BYTES + 1]{};
@@ -368,6 +382,54 @@ std::atomic<bool> running{false};
 }  // namespace
 
 InkFailure lastFailure() { return failure; }
+
+bool needsSyncNow() { return failure.reason == InkFailure::Memory || failure.reason == InkFailure::Task; }
+
+void dispatchSyncNow(void* receiver) { static_cast<Session*>(receiver)->pollRemote(); }
+
+bool InkOnce::interrupted() {
+  resetTaskWatchdogIfSubscribed();
+  if (back && back(context)) result = Cancelled;
+  return result == Cancelled || WiFi.status() != WL_CONNECTED;
+}
+
+void InkOnce::step() {
+  struct Scratch {
+    InkTransport transport;
+    Session receiver;
+  };
+  static_assert(sizeof(Scratch) <= 48000);
+  failure = {};
+  if (result == Waiting && millis() - started >= 300000) {
+    result = Timeout;
+    return;
+  }
+  result = Failed;
+  if (interrupted()) {
+    if (result != Cancelled) failure.record(InkFailure::Wifi);
+    return;
+  }
+  size_t space = sizeof(Scratch) + alignof(Scratch) - 1;
+  auto* storage = buildscratch::claim(space);
+  void* aligned = storage;
+  if (!storage || !std::align(alignof(Scratch), sizeof(Scratch), aligned, space)) {
+    if (storage) buildscratch::release(storage);
+    failure.record(InkFailure::Memory);
+    return;
+  }
+  auto* pass = new (aligned) Scratch{};
+  pass->transport.once = this;
+  pass->transport.receiver = &pass->receiver;
+  pass->receiver.remote = &pass->transport;
+  if (pass->receiver.init(true)) {
+    if (pass->transport.poll()) result = Finished;
+    failure = pass->transport.failure;
+  }
+  pass->~Scratch();
+  memset(aligned, 0, sizeof(Scratch));
+  buildscratch::release(storage);
+  if (result == Failed && WiFi.status() != WL_CONNECTED) failure.record(InkFailure::Wifi);
+}
 
 bool start(bool outbound) {
   failure = {};

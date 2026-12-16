@@ -27,6 +27,7 @@ constexpr ModeRow MODE_ROWS[] = {
     {NetworkMode::JOIN_NETWORK, StrId::STR_JOIN_NETWORK, StrId::STR_JOIN_DESC, UIIcon::Wifi},
 #if FREEINK_DEVICE_X4
     {NetworkMode::REMOTE_ON, StrId::STR_INK_ON, StrId::STR_INK_DESC, UIIcon::Wifi},
+    {NetworkMode::SYNC_NOW, StrId::STR_INK_NOW, StrId::STR_INK_ONCE_DESC, UIIcon::Wifi},
     {NetworkMode::BACKGROUND_ON, StrId::STR_PI_ENABLE, StrId::STR_PI_DESC, UIIcon::Wifi},
 #endif
     {NetworkMode::CONNECT_CALIBRE, StrId::STR_CALIBRE_WIRELESS, StrId::STR_CALIBRE_DESC, UIIcon::Library},
@@ -79,7 +80,8 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
     if (row.mode == NetworkMode::OPDS_BROWSER && opdsOnHome) continue;
 #if FREEINK_DEVICE_X4
     const bool remote = row.mode == NetworkMode::REMOTE_ON;
-    if ((remote || row.mode == NetworkMode::BACKGROUND_ON) && !gpio.deviceIsX4()) continue;
+    if ((remote || row.mode == NetworkMode::BACKGROUND_ON || row.mode == NetworkMode::SYNC_NOW) && !gpio.deviceIsX4())
+      continue;
 #endif
     fui::ListItem item;
     item.label = I18N.get(row.label);
@@ -116,6 +118,11 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
 #if FREEINK_DEVICE_X4
 bool NetworkModeSelectionActivity::handleCustomInput() {
   if (!pairing[0] || (backgroundtransfer::enabled() && linked == backgroundtransfer::linked())) return false;
+  if (!backgroundtransfer::enabled() && !linked && backgroundtransfer::needsSyncNow() &&
+      !mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    onModeSelected(NetworkMode::SYNC_NOW);
+    return true;
+  }
   RenderLock lock;
   for (int i = 0; i < rowCount_; ++i) {
     if (rowModes_[i] != NetworkMode::BACKGROUND_OFF) continue;

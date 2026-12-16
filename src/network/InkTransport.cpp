@@ -24,6 +24,9 @@ constexpr size_t STACK = 12288;
 // Reserve room for reading plus a TLS record and connection state.
 constexpr size_t POLL_FREE = InkTransport::RESERVE + 20 * 1024;
 constexpr size_t POLL_BLOCK = 20 * 1024;
+// Same preflight as CrossPoint's foreground SyncRequest::ready().
+constexpr size_t ONCE_FREE = 40000;
+constexpr size_t ONCE_BLOCK = 20000;
 constexpr size_t TICKET = 16;
 constexpr size_t PREFIX = TICKET + InkTransport::COMMAND;
 std::atomic<bool> chapterPending{false};
@@ -94,8 +97,14 @@ bool InkTransport::start(const uint8_t* secret, const uint8_t* identity, uint8_t
     return false;
   }
   memcpy(post, identity, 32);
-  snprintf(code, sizeof(code), "%08u", static_cast<unsigned>(esp_random() % 100000000));
+  if (once && once->code[0]) {
+    memcpy(code, once->code, sizeof(code));
+  } else {
+    snprintf(code, sizeof(code), "%08u", static_cast<unsigned>(esp_random() % 100000000));
+    if (once) memcpy(once->code, code, sizeof(code));
+  }
   memcpy(post + 64, code, 8);
+  if (once) return true;
   const auto heap = HalMemory::getInternalHeap();
   if (heap.freeBytes < STACK + POLL_FREE || heap.largestBlockBytes < POLL_BLOCK) {
     failure.record(InkFailure::Memory);
@@ -120,6 +129,10 @@ void InkTransport::stop() {
 bool InkTransport::publish(Event next) {
   if (cancel) return false;
   event = next;
+  if (once) {
+    dispatchSyncNow(receiver);
+    return event == Event::Idle;
+  }
   // A chapter may hold RenderLock. Release TLS before waiting for the main loop.
   while (event != Event::Idle && !cancel && (!chapterPending || next == Event::Reset)) delay(1);
   return !cancel && event == Event::Idle;
@@ -130,19 +143,28 @@ bool InkTransport::poll() {
   http.setCACert(INK_ROOT);
   http.setTimeout(3500);
   const auto abort = [this]() {
+    if (once) {
+      if (once->interrupted()) return true;
+      if (HalMemory::getInternalHeap().freeBytes >= 8192) return false;
+      failure.record(InkFailure::Memory);
+      return true;
+    }
     if (cancel || chapterPending) return true;
     if (HalMemory::getInternalHeap().freeBytes >= RESERVE) return false;
     failure.record(InkFailure::Memory);
     return true;
   };
-  while (!cancel && !chapterPending) {
+  const auto minFree = once ? ONCE_FREE : POLL_FREE;
+  const auto minBlock = once ? ONCE_BLOCK : POLL_BLOCK;
+  while (!cancel && (once || !chapterPending)) {
+    if (once && once->interrupted()) return false;
     auto heap = HalMemory::getInternalHeap();
-    if (heap.freeBytes < POLL_FREE || heap.largestBlockBytes < POLL_BLOCK) {
+    if (heap.freeBytes < minFree || heap.largestBlockBytes < minBlock) {
       // Release a retained TLS session before testing room for a fresh one.
       http.end();
       heap = HalMemory::getInternalHeap();
     }
-    if (heap.freeBytes < POLL_FREE || heap.largestBlockBytes < POLL_BLOCK) {
+    if (heap.freeBytes < minFree || heap.largestBlockBytes < minBlock) {
       failure.record(InkFailure::Memory);
       return false;
     }
@@ -195,7 +217,7 @@ bool InkTransport::poll() {
       failure.record(InkFailure::Revoked);
       return false;
     }
-    if (cancel || chapterPending) return false;
+    if (cancel || (!once && chapterPending) || (once && once->result == InkOnce::Cancelled)) return false;
     if (rejected) {
       // Discard the body but return the reader's error for this exact operation.
       http.end();
@@ -203,6 +225,7 @@ bool InkTransport::poll() {
       continue;
     }
     if (!http.responseComplete()) return false;
+    if (once && status == 202) once->result = InkOnce::Waiting;
     if (status == 204) return true;
     if (status != 200 || received != PREFIX) return false;
     memcpy(post + 72, prefix, TICKET);
