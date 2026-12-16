@@ -1101,8 +1101,8 @@ void EpubReaderActivity::loop() {
     int queued = forward ? pending : -pending;
     int held = 0;
     if (forward) {
-      const auto turns =
-          splitQueuedForwardTurns(queued, section->isBuilding(), section->currentPage, section->pageCount);
+      const bool extending = section->isBuilding() || section->isPartial();
+      const auto turns = splitQueuedForwardTurns(queued, extending, section->currentPage, section->pageCount);
       queued = turns.now;
       held = turns.held;
     }
@@ -1596,7 +1596,8 @@ bool EpubReaderActivity::pageTurnLocked(bool isForwardTurn) {
   bleturner::acknowledgeLinkNote();
   clearDeferredReposition();
   if (isForwardTurn) {
-    if (section->currentPage < section->pageCount - 1 || section->isBuilding()) {
+    // The last cached page can precede the end of a chapter while sync holds the heap.
+    if (section->currentPage < section->pageCount - 1 || section->isBuilding() || section->isPartial()) {
       section->currentPage++;
       lastPageTurnTime = millis();
       return true;
@@ -1996,6 +1997,7 @@ void EpubReaderActivity::renderBook() {
   // The two loops below build on until the page to show exists.
   if ((section->isPartial() || section->isBuilding()) && section->currentPage >= static_cast<int>(section->pageCount) &&
       !makeRoomForChapterBuild()) {
+    nextPageNumber = section->currentPage;
     section.reset();
     showBuildError(retryAfterSync ? tr(STR_INK_WAIT) : tr(STR_BT_BUILD_REFUSED));
     return;
