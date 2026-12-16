@@ -151,9 +151,9 @@ The index is created automatically the first time the Library is opened, and it 
 
 ### 3.5 File Transfer Screen
 
-**Ink 2 remote sync on the standard X4 (personal build)**
+**Ink 3 remote sync on the standard X4 (personal build)**
 
-Ink 3 uses the same Pi service, OPDS entry and pairing. If remote sync stops, read the message under **Turn on remote sync**. For a memory warning, note the free memory and largest block, restart the reader, and try again from Home before opening a book. Keep your pairing and SD card intact.
+Ink 3 uses the same Pi service, OPDS entry and pairing as Ink 2. Keep File Transfer open while starting sync. If startup fails, read the message under **Turn on remote sync** before leaving the screen. Reopening the menu clears the message. For a memory warning, note the free memory and largest block, restart the reader, and try again from Home before opening a book. Keep your pairing and SD card intact.
 
 Use remote sync when the Pi and reader are on different networks. Update the Pi companion first. Open its dashboard through Tailscale Funnel, then open **Your reader → Remote sync**. A new shelf also offers **Set up remote sync**.
 
