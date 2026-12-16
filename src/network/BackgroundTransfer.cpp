@@ -383,7 +383,9 @@ std::atomic<bool> running{false};
 
 InkFailure lastFailure() { return failure; }
 
-bool needsSyncNow() { return failure.reason == InkFailure::Memory || failure.reason == InkFailure::Task; }
+bool needsSyncNow(bool remote, bool linked) {
+  return remote && !linked && (failure.reason == InkFailure::Memory || failure.reason == InkFailure::Task);
+}
 
 void dispatchSyncNow(void* receiver) { static_cast<Session*>(receiver)->pollRemote(); }
 

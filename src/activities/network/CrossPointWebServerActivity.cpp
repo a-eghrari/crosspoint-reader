@@ -251,7 +251,7 @@ void CrossPointWebServerActivity::onWifiSelectionComplete(const bool connected) 
                          backgroundtransfer::start(networkMode == NetworkMode::REMOTE_ON);
 #if FREEINK_DEVICE_X4
     if (connected && (networkMode == NetworkMode::SYNC_NOW ||
-                      (networkMode == NetworkMode::REMOTE_ON && !started && backgroundtransfer::needsSyncNow()))) {
+                      (!started && backgroundtransfer::needsSyncNow(networkMode == NetworkMode::REMOTE_ON, false)))) {
       state = WebServerActivityState::SYNC_NOW;
       once = {};
       once.started = millis();
@@ -405,7 +405,7 @@ void CrossPointWebServerActivity::syncOnce() {
     return;
   }
   const bool waiting = once.result == InkOnce::Waiting;
-  if (once.result != InkOnce::Connecting && !waiting) {
+  if (!once.active()) {
     if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) onGoHome();
     return;
   }

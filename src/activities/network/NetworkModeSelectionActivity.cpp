@@ -102,6 +102,7 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
         } else {
           snprintf(pairing, sizeof(pairing), "%s: %s", tr(STR_PI_CODE), details);
         }
+        remotePairing = remote;
         linked = remote && backgroundtransfer::linked();
         item.label = remote ? tr(STR_INK_OFF) : tr(STR_PI_DISABLE);
         item.subtitle = linked ? tr(STR_INK_LINKED) : pairing;
@@ -118,8 +119,8 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
 #if FREEINK_DEVICE_X4
 bool NetworkModeSelectionActivity::handleCustomInput() {
   if (!pairing[0] || (backgroundtransfer::enabled() && linked == backgroundtransfer::linked())) return false;
-  if (!backgroundtransfer::enabled() && !linked && backgroundtransfer::needsSyncNow() &&
-      !mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+  if (!backgroundtransfer::enabled() && backgroundtransfer::needsSyncNow(remotePairing, linked) &&
+      !mappedInput.wasReleased(MappedInputManager::Button::Back) && !mappedInput.wasHomeGesture()) {
     onModeSelected(NetworkMode::SYNC_NOW);
     return true;
   }

@@ -24,11 +24,12 @@ struct InkOnce {
   uint32_t started = 0;
   bool (*back)(void*) = nullptr;
   void* context = nullptr;
+  bool active() const { return result == Connecting || result == Waiting; }
   bool interrupted();
   void step();
 };
 
-bool needsSyncNow();
+bool needsSyncNow(bool remote, bool linked);
 void dispatchSyncNow(void* receiver);
 
 // At Idle the HTTPS worker owns the buffers. A published event transfers

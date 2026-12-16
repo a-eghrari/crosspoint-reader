@@ -84,5 +84,10 @@ class CrossPointWebServerActivity final : public Activity {
   void loop() override;
   void render(RenderLock&&) override;
   bool skipLoopDelay() override { return webServer && webServer->isRunning(); }
-  bool preventAutoSleep() override { return webServer && webServer->isRunning(); }
+  bool preventAutoSleep() override {
+#if FREEINK_DEVICE_X4
+    if (state == WebServerActivityState::SYNC_NOW) return once.active();
+#endif
+    return webServer && webServer->isRunning();
+  }
 };
