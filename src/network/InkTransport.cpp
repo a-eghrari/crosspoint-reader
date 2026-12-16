@@ -148,6 +148,13 @@ bool InkTransport::poll() {
       return true;
     };
     const int status = http.sendRequest("POST", post, payload, consume, abort);
+    if (status == 200 || status == 204) {
+      memset(post + 64, 0, 8);
+      linked = true;
+    } else if (status == 202 && linked) {
+      // The dashboard revoked this link. A fresh start generates a new code.
+      cancel = true;
+    }
     if (cancel || chapterPending) return false;
     if (rejected) {
       // Discard the body but return the reader's error for this exact operation.
@@ -156,13 +163,8 @@ bool InkTransport::poll() {
       continue;
     }
     if (!http.responseComplete()) return false;
-    if (status == 204) {
-      linked = true;
-      return true;
-    }
-    if (status == 202) linked = false;
+    if (status == 204) return true;
     if (status != 200 || received != PREFIX) return false;
-    linked = true;
     memcpy(post + 72, prefix, TICKET);
     if (prefix[TICKET] == 'U') {
       length = buffered;

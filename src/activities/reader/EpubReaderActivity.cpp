@@ -413,6 +413,7 @@ void EpubReaderActivity::openReaderMenu() {
 // refused rather than run next to it. The stop finishes on the main loop (the module's tick) and
 // the start on its own task; neither needs the render lock this task holds.
 bool EpubReaderActivity::makeRoomForChapterBuild() {
+  retryAfterSync = false;
   bool asked = false;
   const auto roomMade = [this, &asked] {
     // The first ask stops the radio. A later one asks again only once a start that was still
@@ -426,6 +427,7 @@ bool EpubReaderActivity::makeRoomForChapterBuild() {
   const auto nowMs = [] { return static_cast<uint32_t>(millis()); };
   const auto nap = [](const uint32_t ms) { delay(ms); };
   if (waitForBuildRoom(roomMade, nowMs, nap, BUILD_ROOM_WAIT_MS, BUILD_ROOM_STEP_MS)) return true;
+  retryAfterSync = !backgroundtransfer::pauseForChapter();
   LOG_ERR("ERS", "Network or Bluetooth still holds the heap after %u ms; chapter build refused",
           static_cast<unsigned>(BUILD_ROOM_WAIT_MS));
   return false;
@@ -804,7 +806,14 @@ void EpubReaderActivity::loop() {
   // The remote linked, or failed to, after the status bar showed its note: paint the page again.
   {
     RenderLock lock(RenderLock::Mode::Try);
-    if (lock.ownsLock() && !(section && section->isBuilding())) backgroundtransfer::resumeAfterChapter();
+    if (lock.ownsLock() && retryAfterSync) {
+      if (backgroundtransfer::pauseForChapter()) {
+        retryAfterSync = false;
+        requestUpdate();
+      }
+    } else if (lock.ownsLock() && !(section && section->isBuilding())) {
+      backgroundtransfer::resumeAfterChapter();
+    }
     if (lock.ownsLock() && linkNoteTitle.repaint(bleturner::linkNote())) requestUpdate();
   }
 
@@ -1853,7 +1862,7 @@ void EpubReaderActivity::renderBook() {
         };
         if (!makeRoomForChapterBuild()) {
           section.reset();
-          showBuildError(tr(STR_BT_BUILD_REFUSED));
+          showBuildError(retryAfterSync ? tr(STR_INK_WAIT) : tr(STR_BT_BUILD_REFUSED));
           return;
         }
         GfxRenderer::FrameBufferLoan loan(renderer);
@@ -1905,7 +1914,7 @@ void EpubReaderActivity::renderBook() {
           if (!makeRoomForChapterBuild()) {
             section.reset();
             buildPopupPending = false;
-            showBuildError(tr(STR_BT_BUILD_REFUSED));
+            showBuildError(retryAfterSync ? tr(STR_INK_WAIT) : tr(STR_BT_BUILD_REFUSED));
             return;
           }
           LOG_DBG("ERS", "Heap before section build: %u (max block %u)", (unsigned)ESP.getFreeHeap(),
@@ -1988,7 +1997,7 @@ void EpubReaderActivity::renderBook() {
   if ((section->isPartial() || section->isBuilding()) && section->currentPage >= static_cast<int>(section->pageCount) &&
       !makeRoomForChapterBuild()) {
     section.reset();
-    showBuildError(tr(STR_BT_BUILD_REFUSED));
+    showBuildError(retryAfterSync ? tr(STR_INK_WAIT) : tr(STR_BT_BUILD_REFUSED));
     return;
   }
   if (section->isPartial() && section->currentPage >= static_cast<int>(section->pageCount)) {

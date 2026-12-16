@@ -239,7 +239,8 @@ void CrossPointWebServerActivity::onWifiSelectionComplete(const bool connected) 
     const bool started = connected && backgroundtransfer::start(networkMode == NetworkMode::REMOTE_ON);
     if (!started) WiFi.mode(WIFI_OFF);
     state = WebServerActivityState::MODE_SELECTION;
-    startActivityForResult(std::make_unique<NetworkModeSelectionActivity>(renderer, mappedInput, connected && !started),
+    const auto failed = connected && !started ? std::optional{networkMode} : std::nullopt;
+    startActivityForResult(std::make_unique<NetworkModeSelectionActivity>(renderer, mappedInput, failed),
                            [this](const ActivityResult& result) {
                              if (result.isCancelled) {
                                onGoHome();

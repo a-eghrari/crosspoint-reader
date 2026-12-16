@@ -40,7 +40,7 @@ static_assert(sizeof(MODE_ROWS) / sizeof(MODE_ROWS[0]) == NetworkModeSelectionAc
 }  // namespace
 
 NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                                           bool failed)
+                                                           std::optional<NetworkMode> failed)
     : UiListActivity("NetworkModeSelection", renderer, mappedInput) {
   // Home shows OPDS in its Plugins slot while plugins are off and a server
   // exists, so the row is listed here only in the other cases.
@@ -76,7 +76,7 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
         item.label = remote ? tr(STR_INK_OFF) : tr(STR_PI_DISABLE);
         item.subtitle = linked ? tr(STR_INK_LINKED) : pairing;
         rowModes_[rowCount_] = NetworkMode::BACKGROUND_OFF;
-      } else if (failed) {
+      } else if (failed == row.mode) {
         item.subtitle = remote ? tr(STR_INK_FAILED) : tr(STR_PI_FAILED);
       }
     }
@@ -102,7 +102,8 @@ bool NetworkModeSelectionActivity::handleCustomInput() {
       pairing[0] = 0;
     }
     requestUpdate();
-    return true;
+    // Keep Back and Confirm responsive when only the subtitle changed.
+    return !backgroundtransfer::enabled() && !mappedInput.wasReleased(MappedInputManager::Button::Back);
   }
   return false;
 }

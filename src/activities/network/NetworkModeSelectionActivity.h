@@ -2,6 +2,8 @@
 
 #include <BoardConfig.h>
 
+#include <optional>
+
 #include "activities/UiListActivity.h"
 
 enum class NetworkMode {
@@ -31,7 +33,8 @@ enum class NetworkMode {
  */
 class NetworkModeSelectionActivity final : public UiListActivity {
  public:
-  explicit NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool failed = false);
+  explicit NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                                        std::optional<NetworkMode> failed = std::nullopt);
 
   static constexpr int MAX_ITEM_COUNT = 4 + FREEINK_CAP_USB_MSC + 2 * FREEINK_DEVICE_X4;
 
