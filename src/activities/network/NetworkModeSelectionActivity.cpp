@@ -39,8 +39,10 @@ constexpr ModeRow MODE_ROWS[] = {
 };
 static_assert(sizeof(MODE_ROWS) / sizeof(MODE_ROWS[0]) == NetworkModeSelectionActivity::MAX_ITEM_COUNT);
 
+}  // namespace
+
 #if FREEINK_DEVICE_X4
-const char* remoteError(char* text, size_t capacity) {
+const char* NetworkModeSelectionActivity::remoteError(char* text, size_t capacity) {
   using backgroundtransfer::InkFailure;
   const auto error = backgroundtransfer::lastFailure();
   switch (error.reason) {
@@ -61,12 +63,42 @@ const char* remoteError(char* text, size_t capacity) {
       return tr(STR_INK_EXPIRED);
     case InkFailure::Revoked:
       return tr(STR_INK_REVOKED);
-    default:
+    case InkFailure::Clock:
+      return tr(STR_INK_CLOCK);
+    case InkFailure::Dns:
+      return tr(STR_INK_DNS);
+    case InkFailure::Tcp:
+      return tr(STR_INK_TCP);
+    case InkFailure::Trust:
+      snprintf(text, capacity, tr(STR_INK_TRUST), error.code);
+      return text;
+    case InkFailure::Certificate:
+      snprintf(text, capacity, tr(STR_INK_CERT), error.code);
+      return text;
+    case InkFailure::Dates:
+      snprintf(text, capacity, tr(STR_INK_DATES), error.code);
+      return text;
+    case InkFailure::Tls:
+      snprintf(text, capacity, tr(STR_INK_TLS), error.code);
+      return text;
+    case InkFailure::TlsTimeout:
+      return tr(STR_INK_TLS_TIMEOUT);
+    case InkFailure::ReplyTimeout:
+      return tr(STR_INK_REPLY_TIMEOUT);
+    case InkFailure::Http:
+      snprintf(text, capacity, tr(STR_INK_HTTP), error.code);
+      return text;
+    case InkFailure::Incomplete:
+      return tr(STR_INK_INCOMPLETE);
+    case InkFailure::Protocol:
+      snprintf(text, capacity, tr(STR_INK_PROTOCOL), error.code);
+      return text;
+    case InkFailure::None:
       return tr(STR_INK_FAILED);
   }
+  return tr(STR_INK_FAILED);
 }
 #endif
-}  // namespace
 
 NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                                            std::optional<NetworkMode> failed)

@@ -6,6 +6,7 @@
 #include <GfxRenderer.h>
 #include <HalGPIO.h>
 #include <I18n.h>
+#include <TrustedTime.h>
 #include <WiFi.h>
 
 #include <cstddef>
@@ -243,6 +244,8 @@ void CrossPointWebServerActivity::onWifiSelectionComplete(const bool connected) 
   if (networkMode == NetworkMode::BACKGROUND_ON || networkMode == NetworkMode::REMOTE_ON ||
       networkMode == NetworkMode::SYNC_NOW) {
     if (connected && networkMode != NetworkMode::BACKGROUND_ON) {
+      // The X4 may lack a hardware clock. Keep a usable saved time if NTP is blocked.
+      trustedtime::syncNow(4000);
       // The Wi-Fi screens can repopulate the caches released on entry.
       RenderLock lock;
       if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
@@ -425,7 +428,6 @@ void CrossPointWebServerActivity::renderSyncNow() const {
   using backgroundtransfer::InkOnce;
   const auto top = renderer.getScreenHeight() / 2;
   const auto line = renderer.getLineHeight(UI_10_FONT_ID);
-  const auto error = backgroundtransfer::lastFailure();
   const char* message = tr(STR_CONNECTING);
   char detail[96]{};
   switch (once.result) {
@@ -442,13 +444,7 @@ void CrossPointWebServerActivity::renderSyncNow() const {
       message = tr(STR_INK_CANCELLED);
       break;
     case InkOnce::Failed:
-      message = tr(STR_INK_ONCE_FAILED);
-      if (error.reason == backgroundtransfer::InkFailure::Memory) {
-        snprintf(detail, sizeof(detail), tr(STR_INK_MEMORY), error.freeKiB, error.blockKiB);
-        message = detail;
-      }
-      if (error.reason == backgroundtransfer::InkFailure::Server) message = tr(STR_INK_SERVER);
-      if (error.reason == backgroundtransfer::InkFailure::Wifi) message = tr(STR_INK_WIFI);
+      message = NetworkModeSelectionActivity::remoteError(detail, sizeof(detail));
       break;
     default:
       break;

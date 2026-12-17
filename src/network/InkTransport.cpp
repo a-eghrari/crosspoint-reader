@@ -6,10 +6,13 @@
 #include <SecureHttpClient.h>
 #include <esp_random.h>
 #include <wolfssl/options.h>
+#include <wolfssl/error-ssl.h>
+#include <wolfssl/wolfcrypt/error-crypt.h>
 #include <wolfssl/wolfcrypt/hmac.h>
 
 #include <algorithm>
 #include <cstring>
+#include <ctime>
 #include <string_view>
 
 #include "BackgroundTransfer.h"
@@ -32,12 +35,49 @@ constexpr size_t PREFIX = TICKET + InkTransport::COMMAND;
 std::atomic<bool> chapterPending{false};
 std::atomic<bool> tlsActive{false};
 
+bool validClock(int64_t now) { return now >= 1735689600LL && now < 4102444800LL; }
+
 bool validServer(std::string_view address) {
   if (!address.starts_with("https://") || !address.ends_with(".ts.net/opds")) return false;
   address.remove_prefix(8);
   address.remove_suffix(5);
   return address.size() <= 112 && address.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.") == address.npos &&
          address.find("..") == address.npos && address.front() != '.';
+}
+
+void explainConnection(const freeink::SecureHttpClient& http, InkFailure& failure) {
+  using Stage = freeink::SecureClient::Stage;
+  const int code = http.tlsError();
+  switch (http.failureStage()) {
+    case Stage::None:
+      return failure.record(http.timedOut() ? InkFailure::ReplyTimeout : InkFailure::Incomplete);
+    case Stage::Dns:
+      return failure.record(InkFailure::Dns);
+    case Stage::Tcp:
+      return failure.record(InkFailure::Tcp);
+    case Stage::Allocation:
+      return failure.record(InkFailure::Memory);
+    case Stage::Trust:
+      return failure.record(InkFailure::Trust, code);
+    case Stage::Timeout:
+      return failure.record(InkFailure::TlsTimeout);
+    case Stage::Handshake:
+      break;
+  }
+  switch (code) {
+    case MEMORY_E:
+      return failure.record(InkFailure::Memory, code);
+    case ASN_BEFORE_DATE_E:
+    case ASN_AFTER_DATE_E:
+      return failure.record(InkFailure::Dates, code);
+    case DOMAIN_NAME_MISMATCH:
+    case VERIFY_CERT_ERROR:
+    case ASN_NO_SIGNER_E:
+    case ASN_SIG_CONFIRM_E:
+      return failure.record(InkFailure::Certificate, code);
+    default:
+      return failure.record(InkFailure::Tls, code);
+  }
 }
 
 void worker(void* arg) {
@@ -67,7 +107,8 @@ bool InkTransport::serverUrl(char* output, size_t capacity) {
   return found;
 }
 
-void InkFailure::record(Reason cause) {
+void InkFailure::record(Reason cause, int detail) {
+  code = detail;
   const auto heap = HalMemory::getInternalHeap();
   reason = cause;
   freeKiB = heap.freeBytes / 1024;
@@ -77,6 +118,10 @@ void InkFailure::record(Reason cause) {
 
 bool InkTransport::start(const uint8_t* secret, const uint8_t* identity, uint8_t* block) {
   data = block;
+  if (!validClock(std::time(nullptr))) {
+    failure.record(InkFailure::Clock);
+    return false;
+  }
   if (!serverUrl(url, sizeof(url) - 2)) {
     failure.record(InkFailure::Server);
     return false;
@@ -141,7 +186,8 @@ bool InkTransport::publish(Event next) {
 bool InkTransport::poll() {
   freeink::SecureHttpClient http;
   http.setCACert(INK_ROOT);
-  http.setTimeout(3500);
+  // The Pi can wait seven seconds for a library operation.
+  http.setTimeout(9500);
   const auto abort = [this]() {
     if (once) {
       if (once->interrupted()) return true;
@@ -168,7 +214,10 @@ bool InkTransport::poll() {
       failure.record(InkFailure::Memory);
       return false;
     }
-    if (!http.begin(url)) return false;
+    if (!http.begin(url)) {
+      failure.record(InkFailure::Server);
+      return false;
+    }
     size_t received = 0;
     size_t buffered = 0;
     bool rejected = false;
@@ -224,10 +273,25 @@ bool InkTransport::poll() {
       memcpy(post + 72, prefix, TICKET);
       continue;
     }
-    if (!http.responseComplete()) return false;
-    if (once && status == 202) once->result = InkOnce::Waiting;
+    if (failure.reason != InkFailure::None) return false;
+    if (status >= 300) {
+      if (once || !linked) failure.record(InkFailure::Http, status);
+      return false;
+    }
+    if (!http.responseComplete() || status < 0) {
+      // A linked background reader retries transient failures on its next pass.
+      if (once || !linked) explainConnection(http, failure);
+      return false;
+    }
+    if (status == 202) {
+      if (once) once->result = InkOnce::Waiting;
+      return false;
+    }
     if (status == 204) return true;
-    if (status != 200 || received != PREFIX) return false;
+    if (status != 200 || received != PREFIX) {
+      if (once || !linked) failure.record(InkFailure::Protocol, status);
+      return false;
+    }
     memcpy(post + 72, prefix, TICKET);
     if (prefix[TICKET] == 'U') {
       length = buffered;

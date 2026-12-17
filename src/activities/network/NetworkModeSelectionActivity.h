@@ -41,6 +41,9 @@ class NetworkModeSelectionActivity final : public UiListActivity {
 
   void onModeSelected(NetworkMode mode);
   void onCancel();
+#if FREEINK_DEVICE_X4
+  static const char* remoteError(char* text, size_t capacity);
+#endif
 
  private:
   int listCount() const override;
