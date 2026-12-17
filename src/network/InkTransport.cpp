@@ -11,6 +11,7 @@
 #include <wolfssl/error-ssl.h>
 #include <wolfssl/wolfcrypt/error-crypt.h>
 #include <wolfssl/wolfcrypt/hmac.h>
+#include <wolfssl/wolfcrypt/wolfmath.h>
 
 #include <algorithm>
 #include <cstring>
@@ -67,6 +68,7 @@ void explainConnection(const freeink::SecureHttpClient& http, InkFailure& failur
       break;
   }
   switch (code) {
+    case MP_MEM:
     case MEMORY_E:
       return failure.record(InkFailure::Memory, code);
     case ASN_BEFORE_DATE_E:
@@ -189,7 +191,8 @@ bool InkTransport::poll() {
   freeink::SecureHttpClient http;
   http.setCACert(INK_ROOT);
   // The Pi can wait seven seconds for a library operation.
-  http.setTimeout(9500);
+  http.setTimeout(3500);
+  http.setHeaderTimeout(9500);
   const auto abort = [this]() {
     if (once) {
       if (once->interrupted()) return true;
@@ -260,10 +263,7 @@ bool InkTransport::poll() {
       return true;
     };
     const int status = http.sendRequest("POST", post, payload, consume, abort);
-    if (status == 200 || status == 204) {
-      memset(post + 64, 0, 8);
-      linked = true;
-    } else if (status == 202 && linked) {
+    if (status == 202 && linked) {
       // The dashboard revoked this link. A fresh start generates a new code.
       failure.record(InkFailure::Revoked);
       return false;
@@ -289,11 +289,13 @@ bool InkTransport::poll() {
       if (once) once->result = InkOnce::Waiting;
       return false;
     }
-    if (status == 204) return true;
-    if (status != 200 || received != PREFIX) {
+    if (status != 204 && (status != 200 || received != PREFIX)) {
       if (once || !linked) failure.record(InkFailure::Protocol, status);
       return false;
     }
+    memset(post + 64, 0, 8);
+    linked = true;
+    if (status == 204) return true;
     memcpy(post + 72, prefix, TICKET);
     if (prefix[TICKET] == 'U') {
       length = buffered;

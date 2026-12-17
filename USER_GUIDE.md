@@ -167,7 +167,7 @@ Use remote sync when the Pi and reader are on different networks. Update the Pi 
 4. Press **Back** and read. The X4 checks about every 30 seconds when idle. Transfers pause while EPUB chapters are built and retry automatically. New books go into `/Books`. Renames and removals of an open book wait until you close it. Return Home to finish queued edits. Bluetooth page turning pauses during remote sync. Old unverified removals stay paused. Review **Recently removed** on the Pi. EPUB position sync still uses the separate KoSync settings.
 5. Turn remote sync off on the X4 to save power. Sleep, Wi-Fi loss, low memory, restarting or switching network modes can also stop it. Turn it on again to reconnect. The saved link survives. To use the local receiver again, disconnect remote sync in the dashboard.
 
-Remote sync uses HTTPS with host verification and the ISRG Root X1 trust anchor. A wrong clock or a different certificate chain can prevent connection. Check the URL, system clock and Wi-Fi. If memory runs low, close the book and try from Home. Keep space for a temporary copy on the SD card. Transfers interrupted before completion restart on the next sync. The file limit is 512 MiB.
+Remote sync uses HTTPS with host verification and the ISRG Root X1 trust anchor. A wrong clock or a different certificate chain can prevent connection. Check the Ink address and retry on Wi-Fi that allows network time. If memory runs low, close the book and try from Home. Keep space for a temporary copy on the SD card. Transfers interrupted before completion restart on the next sync. The file limit is 512 MiB.
 
 **Local background transfers on X4 (personal build)**
 
