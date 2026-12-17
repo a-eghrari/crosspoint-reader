@@ -155,7 +155,7 @@ The index is created automatically the first time the Library is opened, and it 
 
 Download from the same Pi address as the Ink OPDS entry. Ink saves new Pi downloads in /Books under the server filename. Sync now can adopt a byte-identical EPUB, XTC or XTCH from the SD root, /Books or your current OPDS folder. Background sync queues possible matches for Sync now. Different content or formats stay separate.
 
-Back up the card before cleanup. On the Pi, choose Check duplicates for a synced edition, confirm and run Sync now. A single matching spare is archived under /.crosspoint/duplicates with its original folder. The copy with saved progress stays active. Both stay if each has progress. Archives are retained until manually removed. Do not delete the managed book as a way to clean up a duplicate.
+Back up the card before cleanup. On the Pi, choose Check duplicates for a synced edition, confirm and run Sync now. A single matching unmanaged spare is archived under /.crosspoint/duplicates with its original folder. The copy with saved progress stays active. Both stay if each has progress or both have managed names in /Books. Archives are retained until manually removed. Do not delete the managed book as a way to clean up a duplicate.
 
 **Ink 7 remote sync on the standard X4 (personal build)**
 

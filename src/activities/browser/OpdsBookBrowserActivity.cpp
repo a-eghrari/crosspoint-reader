@@ -642,10 +642,7 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
   const char* extension = verifyBook(downloadPath, false);
   if (!extension) return;
 #if FREEINK_DEVICE_X4
-  char ink[128]{};
-  if (backgroundtransfer::InkTransport::serverUrl(ink, sizeof(ink)) &&
-      freeink::fetchOrigin(downloadUrl) == freeink::fetchOrigin(ink) &&
-      downloadUrl.starts_with(freeink::fetchOrigin(ink) + "/books/")) {
+  if (backgroundtransfer::InkTransport::catalogueUrl(downloadUrl)) {
     const auto name = opdsServerFilename(HttpDownloader::lastContentDisposition(), downloadUrl, extension);
     if (!backgroundtransfer::installCatalogueBook(downloadPath, name)) {
       Storage.remove(downloadPath.c_str());

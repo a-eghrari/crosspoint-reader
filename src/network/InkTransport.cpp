@@ -111,6 +111,16 @@ bool InkTransport::serverUrl(char* output, size_t capacity) {
   return found;
 }
 
+bool InkTransport::catalogueUrl(const std::string& url) {
+  char ink[128]{};
+  if (!serverUrl(ink, sizeof(ink))) return false;
+  const std::string_view origin(ink, strlen(ink) - 5);
+  if (!url.starts_with(origin)) return false;
+  auto path = std::string_view(url).substr(origin.size());
+  if (path.starts_with(":443/")) path.remove_prefix(4);
+  return path.starts_with("/books/");
+}
+
 void InkFailure::record(Reason cause, int detail) {
   code = detail;
   const auto heap = HalMemory::getInternalHeap();

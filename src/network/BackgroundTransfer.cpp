@@ -105,6 +105,7 @@ bool fingerprint(HalFile& file, uint8_t* block, char* hex, InkOnce* once) {
 enum class LibraryMode { Catalogue, Background, Adopt, Cleanup };
 
 char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* block, InkOnce* once, LibraryMode mode) {
+  const uint32_t started = millis();
   const bool cleanup = mode == LibraryMode::Cleanup;
   if (Storage.exists(dest.c_str())) {
     if (mode == LibraryMode::Background) return 'F';
@@ -131,6 +132,8 @@ char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* blo
     }
     for (auto entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
       resetTaskWatchdogIfSubscribed();
+      if (mode == LibraryMode::Background && millis() - started >= 75) return 'F';
+      if (once && once->interrupted()) return 'F';
       if (entry.isDirectory() || entry.fileSize64() != size) continue;
       char name[256]{};
       if (!entry.getName(name, sizeof(name)) || strlen(name) >= sizeof(name) - 1) return 'E';
@@ -148,7 +151,8 @@ char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* blo
     }
   }
   if (other.empty()) return 'N';
-  if (!once || once->interrupted()) return 'F';
+  // Leave a minute for the moves and acknowledgement before the Pi's 15-minute limit.
+  if (!once || once->interrupted() || millis() - started >= 840000) return 'F';
   if (cleanup) {
     const bool keepOther = hasSavedPosition(other);
     if (keepOther && hasSavedPosition(dest)) return 'P';
@@ -160,7 +164,7 @@ char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* blo
       return 'E';
     RECENT_BOOKS.removeByPath(archive.c_str());
     if (keepOther && !renameBookWithState(other, dest)) {
-      renameBookWithState(archive, dest);
+      if (!renameBookWithState(archive, dest)) return 'Z';
       return 'E';
     }
   } else if (!renameBookWithState(other, dest))

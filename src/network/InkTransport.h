@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace backgroundtransfer {
 struct InkFailure {
@@ -81,6 +82,7 @@ struct InkTransport {
   size_t length = 0;
   size_t rows = 0;
 
+  static bool catalogueUrl(const std::string& url);
   static bool serverUrl(char* output, size_t capacity);
   bool start(const uint8_t* secret, const uint8_t* identity, uint8_t* block);
   void stop();
