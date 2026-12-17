@@ -107,11 +107,12 @@ bool fingerprint(HalFile& file, uint8_t* block, char* hex, InkOnce* once, uint32
   return true;
 }
 
-enum class LibraryMode { Catalogue, Background, Adopt, Cleanup };
+enum class LibraryMode { Catalogue, Background, Adopt, Review, Cleanup };
 
-char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* block, InkOnce* once, LibraryMode mode) {
+char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* block, InkOnce* once, LibraryMode mode,
+           uint8_t* review = nullptr) {
   const uint32_t started = millis();
-  const bool cleanup = mode == LibraryMode::Cleanup;
+  const bool cleanup = mode == LibraryMode::Cleanup || mode == LibraryMode::Review;
   if (Storage.exists(dest.c_str())) {
     if (mode == LibraryMode::Background) return 'F';
     auto file = Storage.open(dest.c_str());
@@ -159,8 +160,22 @@ char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* blo
   // Leave a minute for the moves and acknowledgement before the Pi's 15-minute limit.
   if (!once || scanStopped(once, started)) return 'F';
   if (cleanup) {
-    const bool keepOther = hasSavedPosition(other);
-    if (keepOther && hasSavedPosition(dest)) return 'P';
+    // Bind approval to both paths, content and exact progress bytes. Reuse the reply payload.
+    if (!review || other.size() >= NAME_BYTES - 56) return 'M';
+    memset(review, 0, NAME_BYTES);
+    if (!readSavedPosition(dest, review + 32) || !readSavedPosition(other, review + 44)) return 'E';
+    memcpy(review + 56, other.data(), other.size());
+    wc_Sha256 hash{};
+    if (wc_InitSha256(&hash)) return 'E';
+    const bool failed = wc_Sha256Update(&hash, reinterpret_cast<const uint8_t*>(hex), 64) ||
+                        wc_Sha256Update(&hash, reinterpret_cast<const uint8_t*>(dest.c_str()), dest.size() + 1) ||
+                        wc_Sha256Update(&hash, review + 32, NAME_BYTES - 32) || wc_Sha256Final(&hash, review);
+    wc_Sha256Free(&hash);
+    if (failed) return 'E';
+    if (mode == LibraryMode::Review) return 'V';
+    if (memcmp(review, hex + 65, 32) || scanStopped(once, started)) return 'S';
+    const bool keepOther = review[44];
+    if (keepOther && review[32]) return 'P';
     const auto& spare = keepOther ? dest : other;
     const std::string folder = "/.crosspoint/duplicates" + spare.substr(0, spare.rfind('/'));
     const std::string archive = folder + spare.substr(spare.rfind('/'));
@@ -288,7 +303,7 @@ struct Session {
     buf[0] = code;
     const uint32_t net = htonl(size);
     memcpy(buf + 1, &net, 4);
-    if (next != Phase::Listing) memset(buf + 5, 0, NAME_BYTES);
+    if (next != Phase::Listing && code != 'V') memset(buf + 5, 0, NAME_BYTES);
     if (remote) {
       if (remote->rows >= InkTransport::PAGE) return false;
       memcpy(remote->post + InkTransport::HEADER + remote->rows++ * REPLY, buf, REPLY);
@@ -340,11 +355,15 @@ struct Session {
       return reply(Storage.exists(dest) ? 'Y' : 'N');
     }
     if (!total) return reply('E');
-    if (remote && (op == 'H' || op == 'J')) {
+    if (remote && (op == 'H' || op == 'V' || op == 'W')) {
       if (total > MAX_BYTES || strnlen(target, NAME_BYTES) != 64 || strspn(target, "0123456789abcdef") != 64)
         return reply('E');
-      if (op == 'J' && !remote->once) return reply('F');
-      const auto mode = !remote->once ? LibraryMode::Background : op == 'J' ? LibraryMode::Cleanup : LibraryMode::Adopt;
+      if (op != 'H' && !remote->once) return reply('F');
+      if (op != 'H') {
+        const auto action = op == 'V' ? LibraryMode::Review : LibraryMode::Cleanup;
+        return reply(unify(dest, total, target, buf + COMMAND, remote->once, action, buf + 5));
+      }
+      const auto mode = !remote->once ? LibraryMode::Background : LibraryMode::Adopt;
       return reply(unify(dest, total, target, buf + COMMAND, remote->once, mode));
     }
     if (op == 'U') {

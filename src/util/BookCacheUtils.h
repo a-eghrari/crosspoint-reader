@@ -1,8 +1,9 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
-bool hasSavedPosition(const std::string& path);
+bool readSavedPosition(const std::string& path, uint8_t* snapshot);
 
 // Clears the reading cache for a book file if its extension is recognised
 // (EPUB, XTC, or TXT). Does nothing for other file types.

@@ -26,8 +26,10 @@ struct ModeRow {
 constexpr ModeRow MODE_ROWS[] = {
     {NetworkMode::JOIN_NETWORK, StrId::STR_JOIN_NETWORK, StrId::STR_JOIN_DESC, UIIcon::Wifi},
 #if FREEINK_DEVICE_X4
-    {NetworkMode::REMOTE_ON, StrId::STR_INK_ON, StrId::STR_INK_DESC, UIIcon::Wifi},
+    {NetworkMode::SYNC_GROUP, StrId::STR_INK_GROUP, StrId::STR_INK_GROUP_DESC, UIIcon::Wifi},
     {NetworkMode::SYNC_NOW, StrId::STR_INK_NOW, StrId::STR_INK_ONCE_DESC, UIIcon::Wifi},
+    {NetworkMode::REMOTE_ON, StrId::STR_INK_ON, StrId::STR_INK_DESC, UIIcon::Wifi},
+    {NetworkMode::ADVANCED, StrId::STR_INK_ADVANCED, StrId::STR_PI_DESC, UIIcon::Wifi},
     {NetworkMode::BACKGROUND_ON, StrId::STR_PI_ENABLE, StrId::STR_PI_DESC, UIIcon::Wifi},
 #endif
     {NetworkMode::CONNECT_CALIBRE, StrId::STR_CALIBRE_WIRELESS, StrId::STR_CALIBRE_DESC, UIIcon::Library},
@@ -103,17 +105,34 @@ const char* NetworkModeSelectionActivity::remoteError(char* text, size_t capacit
 NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                                            std::optional<NetworkMode> failed)
     : UiListActivity("NetworkModeSelection", renderer, mappedInput) {
+  int page = 0;
+#if FREEINK_DEVICE_X4
+  if (backgroundtransfer::enabled()) page = backgroundtransfer::isRemote() ? 1 : 2;
+  if (failed) page = *failed == NetworkMode::BACKGROUND_ON ? 2 : 1;
+#endif
+  rebuild(page, failed);
+}
+
+void NetworkModeSelectionActivity::rebuild(int page, std::optional<NetworkMode> failed) {
+  page_ = page;
+  rowCount_ = 0;
+  nav.selected = 0;
+#if FREEINK_DEVICE_X4
+  pairing[0] = 0;
+  linked = false;
+#endif
   // Home shows OPDS in its Plugins slot while plugins are off and a server
   // exists, so the row is listed here only in the other cases.
   const bool opdsOnHome = !SETTINGS.pluginsEnabled && OPDS_STORE.hasServers();
-  // Static for the screen's lifetime, so built once here rather than every
+  // Static until navigation, so built once here rather than every
   // buildScreen() call.
   for (const ModeRow& row : MODE_ROWS) {
     if (row.mode == NetworkMode::OPDS_BROWSER && opdsOnHome) continue;
 #if FREEINK_DEVICE_X4
     const bool remote = row.mode == NetworkMode::REMOTE_ON;
-    if ((remote || row.mode == NetworkMode::BACKGROUND_ON || row.mode == NetworkMode::SYNC_NOW) && !gpio.deviceIsX4())
-      continue;
+    const bool sync = remote || row.mode == NetworkMode::SYNC_NOW || row.mode == NetworkMode::ADVANCED;
+    const int level = row.mode == NetworkMode::BACKGROUND_ON ? 2 : sync ? 1 : 0;
+    if (level != page || ((level || row.mode == NetworkMode::SYNC_GROUP) && !gpio.deviceIsX4())) continue;
 #endif
     fui::ListItem item;
     item.label = I18N.get(row.label);
@@ -163,10 +182,10 @@ bool NetworkModeSelectionActivity::handleCustomInput() {
       linked = backgroundtransfer::linked();
       rowItems_[i].subtitle = linked ? tr(STR_INK_LINKED) : pairing;
     } else {
-      const bool remote = MODE_ROWS[i].mode == NetworkMode::REMOTE_ON;
+      const bool remote = remotePairing;
       rowItems_[i].label = remote ? tr(STR_INK_ON) : tr(STR_PI_ENABLE);
       rowItems_[i].subtitle = remote ? remoteError(remoteAddress, sizeof(remoteAddress)) : tr(STR_PI_FAILED);
-      rowModes_[i] = MODE_ROWS[i].mode;
+      rowModes_[i] = remote ? NetworkMode::REMOTE_ON : NetworkMode::BACKGROUND_ON;
       pairing[0] = 0;
     }
     requestUpdate();
@@ -179,7 +198,18 @@ bool NetworkModeSelectionActivity::handleCustomInput() {
 
 int NetworkModeSelectionActivity::listCount() const { return rowCount_; }
 
-const char* NetworkModeSelectionActivity::headerTitle() const { return tr(STR_FILE_TRANSFER); }
+const char* NetworkModeSelectionActivity::headerTitle() const {
+  if (page_ == 2) return tr(STR_INK_ADVANCED);
+  if (page_) return tr(STR_INK_GROUP);
+  return tr(STR_FILE_TRANSFER);
+}
+
+void NetworkModeSelectionActivity::onBackButton() {
+  if (!page_) return onCancel();
+  RenderLock lock;
+  rebuild(page_ - 1);
+  requestUpdate();
+}
 
 void NetworkModeSelectionActivity::activateIndex(const int index) {
   // Selection leaves this screen; a lingering flash would gray an unrelated
@@ -187,6 +217,12 @@ void NetworkModeSelectionActivity::activateIndex(const int index) {
   app.clearTapFlash();
   nav.selected = index;
 
+  if (rowModes_[index] == NetworkMode::SYNC_GROUP || rowModes_[index] == NetworkMode::ADVANCED) {
+    RenderLock lock;
+    rebuild(page_ + 1);
+    requestUpdate();
+    return;
+  }
   onModeSelected(rowModes_[index]);
 }
 
@@ -197,7 +233,7 @@ void NetworkModeSelectionActivity::buildScreen(UiScreen& screen) {
                                                 static_cast<int16_t>(metrics.buttonHintsHeight), 0});
   screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
 
-  // rowItems_ was built once in the constructor and is reused here on every
+  // rowItems_ was built on navigation and is reused here on every
   // repaint.
   fui::ListProps props;
   props.items = rowItems_;

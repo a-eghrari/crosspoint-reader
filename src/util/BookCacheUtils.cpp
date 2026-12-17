@@ -8,6 +8,7 @@
 #include <strings.h>
 
 #include <cstring>
+#include <functional>
 
 #include "BookmarkUtil.h"
 #include "ClippingStore.h"
@@ -44,9 +45,28 @@ void rollBackStatePath(const std::string& oldPath, const std::string& newPath, c
 }
 }  // namespace
 
-bool hasSavedPosition(const std::string& path) {
-  const auto cache = getBookCachePath(path);
-  return cache.empty() || Storage.exists((cache + "/progress.bin").c_str());
+bool readSavedPosition(const std::string& path, uint8_t* snapshot) {
+  // Never migrate caches during review. Ambiguous legacy state blocks the move.
+  const bool epub = FsHelpers::hasReflowableBookExtension(path);
+  std::string cache;
+  if (epub) {
+    bool identified = false;
+    cache = Epub::makeCachePath(path, "/.crosspoint", path, &identified);
+    if (!identified) return false;
+    const auto legacy = "/.crosspoint/epub_" + std::to_string(std::hash<std::string>{}(path));
+    if (legacy != cache && Storage.exists(legacy.c_str())) return false;
+  } else {
+    cache = getBookCachePath(path);
+  }
+  if (cache.empty()) return false;
+  const auto file = cache + "/progress.bin";
+  if (!Storage.exists(file.c_str())) return true;
+  auto progress = Storage.open(file.c_str());
+  if (!progress || progress.isDirectory()) return false;
+  const auto n = progress.fileSize64();
+  if (n != 4 && !(epub && (n == 6 || n == 10))) return false;
+  snapshot[0] = static_cast<uint8_t>(n);
+  return progress.read(snapshot + 1, snapshot[0]) == snapshot[0];
 }
 
 bool renameBookWithState(const std::string& oldPath, const std::string& newPath) {
