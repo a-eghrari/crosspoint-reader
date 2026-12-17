@@ -7,8 +7,27 @@
 namespace backgroundtransfer {
 struct InkFailure {
   enum Reason {
-    None, Wifi, Server, Identity, Key, Memory, Task, Expired, Revoked, Clock, Dns, Tcp, Trust, Certificate, Dates,
-    Tls, TlsTimeout, ReplyTimeout, Http, Incomplete, Protocol
+    None,
+    Wifi,
+    Server,
+    Identity,
+    Key,
+    Memory,
+    Task,
+    Expired,
+    Revoked,
+    Clock,
+    Dns,
+    Tcp,
+    Trust,
+    Certificate,
+    Dates,
+    Tls,
+    TlsTimeout,
+    ReplyTimeout,
+    Http,
+    Incomplete,
+    Protocol
   };
   Reason reason = None;
   int code = 0;
