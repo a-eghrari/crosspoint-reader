@@ -111,9 +111,11 @@ char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* blo
     auto file = Storage.open(dest.c_str());
     char actual[65]{};
     if (!file || file.isDirectory() || file.fileSize64() != size || !fingerprint(file, block, actual, once) ||
-        strcmp(actual, hex)) return 'E';
+        strcmp(actual, hex))
+      return 'E';
     if (!cleanup) return 'K';
-  } else if (cleanup) return 'E';
+  } else if (cleanup)
+    return 'E';
 
   std::string other;
   const char* configured = SETTINGS.opdsDownloadFolder;
@@ -131,7 +133,7 @@ char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* blo
       resetTaskWatchdogIfSubscribed();
       if (entry.isDirectory() || entry.fileSize64() != size) continue;
       char name[256]{};
-      if (!entry.getName(name, sizeof(name))) return 'E';
+      if (!entry.getName(name, sizeof(name)) || strlen(name) >= sizeof(name) - 1) return 'E';
       const auto* dot = strrchr(name, '.');
       if (name[0] == '.' || !dot || strcasecmp(dot, suffix.c_str())) continue;
       const std::string path = std::string(folder) + (folder[1] ? "/" : "") + name;
@@ -154,13 +156,15 @@ char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* blo
     const std::string folder = "/.crosspoint/duplicates" + spare.substr(0, spare.rfind('/'));
     const std::string archive = folder + spare.substr(spare.rfind('/'));
     if (!Storage.ensureDirectoryExists(folder.c_str()) || Storage.exists(archive.c_str()) ||
-        !renameBookWithState(spare, archive)) return 'E';
-    RECENT_BOOKS.removeByPath(archive);
+        !renameBookWithState(spare, archive))
+      return 'E';
+    RECENT_BOOKS.removeByPath(archive.c_str());
     if (keepOther && !renameBookWithState(other, dest)) {
       renameBookWithState(archive, dest);
       return 'E';
     }
-  } else if (!renameBookWithState(other, dest)) return 'E';
+  } else if (!renameBookWithState(other, dest))
+    return 'E';
   library::markLibraryIndexDirty();
   return 'K';
 }
