@@ -151,13 +151,13 @@ The index is created automatically the first time the Library is opened, and it 
 
 ### 3.5 File Transfer Screen
 
-**Ink 5 remote sync on the standard X4 (personal build)**
+**Ink 6 remote sync on the standard X4 (personal build)**
 
-Ink 5 keeps your existing Pi service, OPDS entry and pairing. **Turn on remote sync** tries background sync first. If there is too little memory to start it, the X4 switches to **Sync now**. You can also choose **File Transfer → Sync now** directly.
+Ink 6 adds SHA-384 and P-384 certificate support for remote sync. It keeps your existing Pi service, OPDS entry and pairing. **Turn on remote sync** tries background sync first. If there is too little memory to start it, the X4 switches to **Sync now**. You can also choose **File Transfer → Sync now** directly.
 
 Stay on the Sync now screen. If a code appears, enter it under **Remote sync** on the Pi within five minutes. Already paired readers can skip this step. The screen stays still during transfers. Check **Activity** on the Pi for progress or pending changes. The X4 runs one pass for books, renames and removals, then turns Wi-Fi off. Press Back to leave or cancel. Start another pass for later changes. If memory is still too low, note the numbers before leaving the screen and try Sync now from Home after restarting.
 
-Ink 5 checks network time automatically on startup of either remote mode, including X4 readers without a Clock menu. This can take four seconds. If network time is blocked, a plausible saved time is still used. Certificate and host checks stay on. DNS errors mean the reader could not look up the Pi address. Port 443 errors mean it could not connect. For a certificate, TLS or HTTP error, note the exact number. A timeout can occur during the secure connection or while waiting for a reply. Try another Wi-Fi network before changing your pairing.
+Ink 6 checks network time automatically on startup of either remote mode, including X4 readers without a Clock menu. This can take four seconds. If network time is blocked, a plausible saved time is still used. Certificate and host checks stay on. DNS errors mean the reader could not look up the Pi address. Port 443 errors mean it could not connect. For a certificate, TLS or HTTP error, note the exact number. A timeout can occur during the secure connection or while waiting for a reply. Try another Wi-Fi network before changing your pairing.
 
 Use remote sync when the Pi and reader are on different networks. Update the Pi companion first. Open its dashboard through Tailscale Funnel, then open **Your reader → Remote sync**. A new shelf also offers **Set up remote sync**.
 
