@@ -31,6 +31,7 @@
 #include "RecentBooksStore.h"
 #include "activities/ActivityManager.h"
 #include "util/BookCacheUtils.h"
+#include "util/TaskWatchdog.h"
 
 namespace backgroundtransfer {
 namespace {
