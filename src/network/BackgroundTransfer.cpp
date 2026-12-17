@@ -124,6 +124,7 @@ char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* blo
   } else if (cleanup)
     return 'E';
 
+  bool exactEntry = false;
   std::string other;
   const char* configured = SETTINGS.opdsDownloadFolder;
   const auto suffix = dest.substr(dest.rfind('.'));
@@ -146,7 +147,11 @@ char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* blo
       const auto* dot = strrchr(name, '.');
       if (name[0] == '.' || !dot || strcasecmp(dot, suffix.c_str())) continue;
       const std::string path = std::string(folder) + (folder[1] ? "/" : "") + name;
-      if (!strcasecmp(path.c_str(), dest.c_str())) continue;
+      if (!strcasecmp(path.c_str(), dest.c_str())) {
+        if (cleanup && path != dest) return 'S';
+        if (folder == ROOT && path == dest) exactEntry = true;
+        continue;
+      }
       if (mode == LibraryMode::Background) return 'F';
       char actual[65]{};
       if (!fingerprint(entry, block, actual, once, started)) return 'E';
@@ -156,12 +161,13 @@ char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* blo
       other = path;
     }
   }
+  if (cleanup && !exactEntry) return 'S';
   if (other.empty()) return 'N';
   // Leave a minute for the moves and acknowledgement before the Pi's 15-minute limit.
   if (!once || scanStopped(once, started)) return 'F';
   if (cleanup) {
     // Bind approval to both paths, content and exact progress bytes. Reuse the reply payload.
-    if (!review || other.size() >= NAME_BYTES - 56) return 'M';
+    if (!review || other.size() >= NAME_BYTES - 56) return 'L';
     memset(review, 0, NAME_BYTES);
     if (!readSavedPosition(dest, review + 32) || !readSavedPosition(other, review + 44)) return 'E';
     memcpy(review + 56, other.data(), other.size());
