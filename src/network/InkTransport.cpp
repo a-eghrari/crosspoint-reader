@@ -6,6 +6,8 @@
 #include <SecureHttpClient.h>
 #include <esp_random.h>
 #include <wolfssl/options.h>
+
+// Load the platform options before the wolfSSL error definitions.
 #include <wolfssl/error-ssl.h>
 #include <wolfssl/wolfcrypt/error-crypt.h>
 #include <wolfssl/wolfcrypt/hmac.h>
