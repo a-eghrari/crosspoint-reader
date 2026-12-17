@@ -3,9 +3,11 @@
 #include <BoardConfig.h>
 
 #include <cstddef>
+#include <string>
 
 namespace backgroundtransfer {
 #if FREEINK_DEVICE_X4
+bool installCatalogueBook(const std::string& staged, const std::string& name);
 // The render task can gate HTTPS without accessing the main loop's session.
 bool pauseForChapter();
 void resumeAfterChapter();

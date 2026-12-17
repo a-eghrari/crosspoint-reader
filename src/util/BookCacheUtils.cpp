@@ -44,6 +44,11 @@ void rollBackStatePath(const std::string& oldPath, const std::string& newPath, c
 }
 }  // namespace
 
+bool hasSavedPosition(const std::string& path) {
+  const auto cache = getBookCachePath(path);
+  return cache.empty() || Storage.exists((cache + "/progress.bin").c_str());
+}
+
 bool renameBookWithState(const std::string& oldPath, const std::string& newPath) {
   const std::string oldCachePath = getBookCachePath(oldPath);
   // Key only: an old path-only cache for newPath belongs to a different book.

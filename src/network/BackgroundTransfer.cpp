@@ -18,6 +18,7 @@
 #include <wolfssl/options.h>
 #include <wolfssl/wolfcrypt/hash.h>
 #include <wolfssl/wolfcrypt/hmac.h>
+#include <wolfssl/wolfcrypt/sha256.h>
 
 #include <algorithm>
 #include <atomic>
@@ -26,6 +27,7 @@
 #include <new>
 #include <string_view>
 
+#include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "InkTransport.h"
 #include "RecentBooksStore.h"
@@ -79,6 +81,88 @@ bool mayChange(const char* name, char* scratch, size_t capacity) {
   // Resolve the FAT name, including when the open path uses a short-name alias.
   auto active = Storage.open(path);
   return active && active.getName(scratch, capacity) && strcmp(name, scratch);
+}
+
+bool fingerprint(HalFile& file, uint8_t* block, char* hex, InkOnce* once) {
+  wc_Sha256 hash{};
+  if (wc_InitSha256(&hash)) return false;
+  uint64_t left = file.fileSize64();
+  while (left) {
+    resetTaskWatchdogIfSubscribed();
+    const auto n = static_cast<uint32_t>(std::min<uint64_t>(left, 1024));
+    if ((once && once->interrupted()) || file.read(block, n) != static_cast<int>(n) || wc_Sha256Update(&hash, block, n))
+      break;
+    left -= n;
+  }
+  uint8_t sum[32];
+  const bool ok = !left && !wc_Sha256Final(&hash, sum);
+  wc_Sha256Free(&hash);
+  if (!ok) return false;
+  for (size_t i = 0; i < sizeof(sum); ++i) snprintf(hex + 2 * i, 3, "%02x", sum[i]);
+  return true;
+}
+
+enum class LibraryMode { Catalogue, Background, Adopt, Cleanup };
+
+char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* block, InkOnce* once, LibraryMode mode) {
+  const bool cleanup = mode == LibraryMode::Cleanup;
+  if (Storage.exists(dest.c_str())) {
+    if (mode == LibraryMode::Background) return 'F';
+    auto file = Storage.open(dest.c_str());
+    char actual[65]{};
+    if (!file || file.isDirectory() || file.fileSize64() != size || !fingerprint(file, block, actual, once) ||
+        strcmp(actual, hex)) return 'E';
+    if (!cleanup) return 'K';
+  } else if (cleanup) return 'E';
+
+  std::string other;
+  const char* configured = SETTINGS.opdsDownloadFolder;
+  const auto suffix = dest.substr(dest.rfind('.'));
+  const char* folders[] = {ROOT, "/", configured};
+  for (const char* folder : folders) {
+    if (!*folder || (folder == configured && (!strcasecmp(folder, ROOT) || !strcmp(folder, "/")))) continue;
+    if (folder == configured && (folder[0] != '/' || strstr(folder, "/.") || strchr(folder, '\\'))) continue;
+    auto dir = Storage.open(folder);
+    if (!dir || !dir.isDirectory()) {
+      if (folder == configured && !Storage.exists(folder)) continue;
+      return 'E';
+    }
+    for (auto entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
+      resetTaskWatchdogIfSubscribed();
+      if (entry.isDirectory() || entry.fileSize64() != size) continue;
+      char name[256]{};
+      if (!entry.getName(name, sizeof(name))) return 'E';
+      const auto* dot = strrchr(name, '.');
+      if (name[0] == '.' || !dot || strcasecmp(dot, suffix.c_str())) continue;
+      const std::string path = std::string(folder) + (folder[1] ? "/" : "") + name;
+      if (!strcasecmp(path.c_str(), dest.c_str())) continue;
+      if (mode == LibraryMode::Background) return 'F';
+      char actual[65]{};
+      if (!fingerprint(entry, block, actual, once)) return 'E';
+      if (strcmp(actual, hex)) continue;
+      if (mode == LibraryMode::Catalogue) return 'K';
+      if ((!strcasecmp(folder, ROOT) && validName(name)) || !other.empty()) return 'M';
+      other = path;
+    }
+  }
+  if (other.empty()) return 'N';
+  if (!once || once->interrupted()) return 'F';
+  if (cleanup) {
+    const bool keepOther = hasSavedPosition(other);
+    if (keepOther && hasSavedPosition(dest)) return 'P';
+    const auto& spare = keepOther ? dest : other;
+    const std::string folder = "/.crosspoint/duplicates" + spare.substr(0, spare.rfind('/'));
+    const std::string archive = folder + spare.substr(spare.rfind('/'));
+    if (!Storage.ensureDirectoryExists(folder.c_str()) || Storage.exists(archive.c_str()) ||
+        !renameBookWithState(spare, archive)) return 'E';
+    RECENT_BOOKS.removeByPath(archive);
+    if (keepOther && !renameBookWithState(other, dest)) {
+      renameBookWithState(archive, dest);
+      return 'E';
+    }
+  } else if (!renameBookWithState(other, dest)) return 'E';
+  library::markLibraryIndexDirty();
+  return 'K';
 }
 
 enum class Phase { Hello, Challenge, Request, Listing, Accept, Body, Result };
@@ -243,6 +327,13 @@ struct Session {
       return reply(Storage.exists(dest) ? 'Y' : 'N');
     }
     if (!total) return reply('E');
+    if (remote && (op == 'H' || op == 'J')) {
+      if (total > MAX_BYTES || strnlen(target, NAME_BYTES) != 64 || strspn(target, "0123456789abcdef") != 64)
+        return reply('E');
+      if (op == 'J' && !remote->once) return reply('F');
+      const auto mode = !remote->once ? LibraryMode::Background : op == 'J' ? LibraryMode::Cleanup : LibraryMode::Adopt;
+      return reply(unify(dest, total, target, buf + COMMAND, remote->once, mode));
+    }
     if (op == 'U') {
       if (total > MAX_BYTES) return reply('E');
       if (Storage.exists(dest)) return reply('E');
@@ -381,6 +472,22 @@ struct Session {
 std::unique_ptr<Session> session;
 std::atomic<bool> running{false};
 }  // namespace
+
+bool installCatalogueBook(const std::string& staged, const std::string& name) {
+  if (!validName(name.c_str()) || name.size() != strlen(name.c_str()) || !Storage.ensureDirectoryExists(ROOT))
+    return false;
+  const std::string dest = std::string(ROOT) + "/" + name;
+  auto file = Storage.open(staged.c_str());
+  uint8_t block[1024];
+  char hex[65]{};
+  if (!file || !file.fileSize64() || file.fileSize64() > MAX_BYTES || !fingerprint(file, block, hex, nullptr))
+    return false;
+  const auto size = file.size();
+  file.close();
+  const char result = unify(dest, size, hex, block, nullptr, LibraryMode::Catalogue);
+  if (result == 'K') return Storage.remove(staged.c_str());
+  return result == 'N' && Storage.rename(staged.c_str(), dest.c_str());
+}
 
 InkFailure lastFailure() { return failure; }
 

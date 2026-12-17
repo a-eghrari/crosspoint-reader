@@ -223,6 +223,7 @@ bool InkTransport::poll() {
       failure.record(InkFailure::Server);
       return false;
     }
+    http.addHeader("X-Ink-Library", once ? "foreground" : "background");
     size_t received = 0;
     size_t buffered = 0;
     bool rejected = false;

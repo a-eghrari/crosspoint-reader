@@ -32,7 +32,9 @@
 #include "components/UITheme.h"
 #include "components/icons/opdsIcons.h"
 #include "fontIds.h"
+#include "network/BackgroundTransfer.h"
 #include "network/HttpDownloader.h"
+#include "network/InkTransport.h"
 #include "network/LcpDevice.h"
 #include "util/BookCacheUtils.h"
 #include "util/OpdsFeedError.h"
@@ -639,6 +641,22 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
   }
   const char* extension = verifyBook(downloadPath, false);
   if (!extension) return;
+#if FREEINK_DEVICE_X4
+  char ink[128]{};
+  if (backgroundtransfer::InkTransport::serverUrl(ink, sizeof(ink)) &&
+      freeink::fetchOrigin(downloadUrl) == freeink::fetchOrigin(ink) &&
+      downloadUrl.starts_with(freeink::fetchOrigin(ink) + "/books/")) {
+    const auto name = opdsServerFilename(HttpDownloader::lastContentDisposition(), downloadUrl, extension);
+    if (!backgroundtransfer::installCatalogueBook(downloadPath, name)) {
+      Storage.remove(downloadPath.c_str());
+      finishDownload(HttpDownloader::FILE_ERROR);
+      return;
+    }
+    library::markLibraryIndexDirty();
+    finishDownload(result);
+    return;
+  }
+#endif
   std::string filename = downloadDestination(book, extension);
   if (static_cast<OpdsFilenameFormat>(SETTINGS.opdsFilenameFormat) == OpdsFilenameFormat::ServerFilename) {
     const std::string name = opdsServerFilename(HttpDownloader::lastContentDisposition(), downloadUrl, extension);
