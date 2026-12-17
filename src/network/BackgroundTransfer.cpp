@@ -83,14 +83,19 @@ bool mayChange(const char* name, char* scratch, size_t capacity) {
   return active && active.getName(scratch, capacity) && strcmp(name, scratch);
 }
 
-bool fingerprint(HalFile& file, uint8_t* block, char* hex, InkOnce* once) {
+bool scanStopped(InkOnce* once, uint32_t started) {
+  // Check the deadline between SD reads as well as before a move.
+  return once && (once->interrupted() || millis() - started >= 840000);
+}
+
+bool fingerprint(HalFile& file, uint8_t* block, char* hex, InkOnce* once, uint32_t started = 0) {
   wc_Sha256 hash{};
   if (wc_InitSha256(&hash)) return false;
   uint64_t left = file.fileSize64();
   while (left) {
     resetTaskWatchdogIfSubscribed();
     const auto n = static_cast<uint32_t>(std::min<uint64_t>(left, 1024));
-    if ((once && once->interrupted()) || file.read(block, n) != static_cast<int>(n) || wc_Sha256Update(&hash, block, n))
+    if (scanStopped(once, started) || file.read(block, n) != static_cast<int>(n) || wc_Sha256Update(&hash, block, n))
       break;
     left -= n;
   }
@@ -111,7 +116,7 @@ char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* blo
     if (mode == LibraryMode::Background) return 'F';
     auto file = Storage.open(dest.c_str());
     char actual[65]{};
-    if (!file || file.isDirectory() || file.fileSize64() != size || !fingerprint(file, block, actual, once) ||
+    if (!file || file.isDirectory() || file.fileSize64() != size || !fingerprint(file, block, actual, once, started) ||
         strcmp(actual, hex))
       return 'E';
     if (!cleanup) return 'K';
@@ -133,7 +138,7 @@ char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* blo
     for (auto entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
       resetTaskWatchdogIfSubscribed();
       if (mode == LibraryMode::Background && millis() - started >= 75) return 'F';
-      if (once && once->interrupted()) return 'F';
+      if (scanStopped(once, started)) return 'F';
       if (entry.isDirectory() || entry.fileSize64() != size) continue;
       char name[256]{};
       if (!entry.getName(name, sizeof(name)) || strlen(name) >= sizeof(name) - 1) return 'E';
@@ -143,7 +148,7 @@ char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* blo
       if (!strcasecmp(path.c_str(), dest.c_str())) continue;
       if (mode == LibraryMode::Background) return 'F';
       char actual[65]{};
-      if (!fingerprint(entry, block, actual, once)) return 'E';
+      if (!fingerprint(entry, block, actual, once, started)) return 'E';
       if (strcmp(actual, hex)) continue;
       if (mode == LibraryMode::Catalogue) return 'K';
       if ((!strcasecmp(folder, ROOT) && validName(name)) || !other.empty()) return 'M';
@@ -152,7 +157,7 @@ char unify(const std::string& dest, uint32_t size, const char* hex, uint8_t* blo
   }
   if (other.empty()) return 'N';
   // Leave a minute for the moves and acknowledgement before the Pi's 15-minute limit.
-  if (!once || once->interrupted() || millis() - started >= 840000) return 'F';
+  if (!once || scanStopped(once, started)) return 'F';
   if (cleanup) {
     const bool keepOther = hasSavedPosition(other);
     if (keepOther && hasSavedPosition(dest)) return 'P';
